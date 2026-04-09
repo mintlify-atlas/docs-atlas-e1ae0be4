@@ -1,0 +1,416 @@
+---
+title: "Backup & Restore"
+description: "Back up and restore Manticore Search data using manticore-backup, the BACKUP SQL command, S3-compatible storage, mysqldump, and table compaction with OPTIMIZE TABLE."
+---
+
+Regular backups are essential for recovery from system crashes, hardware failure, or data corruption. Run a backup before upgrading Manticore Search or executing schema-altering operations like `ALTER TABLE`.
+
+Manticore supports two backup strategies:
+
+| Method | Type | Best for |
+|--------|------|----------|
+| `manticore-backup` | Physical | Fast, consistent snapshots; all table types |
+| `BACKUP` SQL command | Physical | Scripted/automated backups from SQL |
+| `mysqldump` | Logical | Portable, selective, cross-version migration |
+
+---
+
+## Backup procedures
+
+<Tabs>
+
+<Tab title="manticore-backup">
+
+### Installation
+
+The `manticore-backup` tool is included in the official Manticore packages. If you installed Manticore from the [official packages](https://manticoresearch.com/install/), the tool is already available.
+
+The tool requires either **PHP 8.1.10+** with specific modules, or the `manticore-executor` runtime. It is not available on Windows.
+
+### Basic usage
+
+<Steps>
+
+<Step title="Run a full backup">
+
+Back up all tables to a timestamped subdirectory inside `--backup-dir`:
+
+```bash
+manticore-backup --backup-dir=/mnt/backup
+```
+
+The tool will:
+1. Locate the running Manticore instance using the default config
+2. Create `/mnt/backup/backup-YYYYMMDDHHMMSS/`
+3. Freeze all tables simultaneously using `FREEZE`
+4. Copy each table's files, unfreezing as each table completes
+
+Example output:
+
+```bash
+Copyright (c) 2023-2024, Manticore Software LTD (https://manticoresearch.com)
+
+Manticore config file: /etc/manticoresearch/manticore.conf
+Tables to backup: all tables
+Target dir: /mnt/backup/
+
+Manticore versions:
+  manticore: 5.0.2
+  columnar: 1.15.4
+2022-10-04 17:18:39 [Info] Starting the backup...
+2022-10-04 17:18:39 [Info] Backing up config files...
+2022-10-04 17:18:39 [Info]   config files - OK
+2022-10-04 17:18:39 [Info] Backing up tables...
+2022-10-04 17:18:39 [Info]   pq (percolate) [425B]... OK
+2022-10-04 17:18:39 [Info]   products (rt) [512B]... OK
+2022-10-04 17:18:42 [Info] You can find backup here: /mnt/backup/backup-20221004171839
+2022-10-04 17:18:42 [Info] Elapsed time: 2.76s
+```
+
+</Step>
+
+<Step title="Optionally specify tables or enable compression">
+
+Back up specific tables:
+
+```bash
+manticore-backup --backup-dir=/mnt/backup --tables=products,orders
+```
+
+Enable compression with zstd:
+
+```bash
+manticore-backup --backup-dir=/mnt/backup --compress
+```
+
+Use a custom config path:
+
+```bash
+manticore-backup --config=/path/to/manticore.conf --backup-dir=/mnt/backup
+```
+
+</Step>
+
+</Steps>
+
+### Restore procedure
+
+<Steps>
+
+<Step title="List available backups">
+
+```bash
+manticore-backup --backup-dir=/mnt/backup --restore
+```
+
+Output:
+
+```bash
+Available backups: 3
+  backup-20221006144635 (Oct 06 2022 14:46:35)
+  backup-20221006145233 (Oct 06 2022 14:52:33)
+  backup-20221007104044 (Oct 07 2022 10:40:44)
+```
+
+</Step>
+
+<Step title="Prepare the environment">
+
+Before restoring, ensure:
+
+1. No Manticore instance is running on the same host and port
+2. The `manticore.json` state file does not exist
+3. The config file does not exist at the expected path
+4. The data directory exists and is empty
+
+</Step>
+
+<Step title="Run the restore">
+
+```bash
+manticore-backup --backup-dir=/mnt/backup --restore=backup-20221007104044
+```
+
+To skip version compatibility checks:
+
+```bash
+manticore-backup --backup-dir=/mnt/backup --restore=backup-20221007104044 --force
+```
+
+</Step>
+
+</Steps>
+
+### CLI reference
+
+| Argument | Description |
+|----------|-------------|
+| `--backup-dir=path` | Destination for backups (required). Accepts `s3://bucket/prefix` for S3. |
+| `--restore[=backup]` | List backups (no arg) or restore a named backup |
+| `--config=path` | Path to `manticore.conf`. May be specified multiple times. |
+| `--tables=tbl1,tbl2` | Comma-separated list of tables to back up (default: all) |
+| `--compress` | Enable zstd compression |
+| `--force` | Skip version check on restore |
+| `--unlock` | Unlock tables left locked by a failed backup |
+| `--disable-telemetry` | Disable anonymous metrics |
+| `--version` | Show tool version |
+| `--help` | Show help |
+
+</Tab>
+
+<Tab title="SQL BACKUP command">
+
+The `BACKUP` SQL command lets you trigger backups directly from any MySQL-compatible client.
+
+<Note>
+`BACKUP` requires [Manticore Buddy](https://manticoresearch.com/blog/manticoresearch-buddy-intro/) to be running (it is enabled by default). `BACKUP` is not supported on Windows.
+</Note>
+
+### Syntax
+
+```sql
+BACKUP
+  [{TABLE | TABLES} table1[, table2]]
+  TO path_to_backup
+  [{OPTION | OPTIONS}
+    async    = {on | off | 1 | 0 | true | false | yes | no}
+    [, compress = {on | off | 1 | 0 | true | false | yes | no}]
+  ]
+```
+
+### Examples
+
+<Steps>
+
+<Step title="Back up all tables">
+
+```sql
+BACKUP TO /mnt/backup
+```
+
+</Step>
+
+<Step title="Back up specific tables">
+
+```sql
+BACKUP TABLES products, orders TO /mnt/backup
+```
+
+</Step>
+
+<Step title="Run an async backup with compression">
+
+```sql
+BACKUP TO /tmp OPTION async = yes, compress = yes
+```
+
+The command returns immediately with the backup path. Monitor progress with `SHOW QUERIES`; the backup task disappears when complete.
+
+</Step>
+
+</Steps>
+
+### Notes
+
+- Paths with spaces must be quoted: `BACKUP TO '/path/with spaces'`
+- Windows paths are supported: `BACKUP TO 'C:\backups'`
+- The backup directory must already exist and be writable by the Manticore process
+- Consistency is maintained using `FREEZE`/`UNFREEZE` (all tables are frozen simultaneously)
+
+</Tab>
+
+<Tab title="mysqldump">
+
+`mysqldump` and `mariadb-dump` provide logical backups that export data as SQL statements. Only **real-time tables** are supported.
+
+### Backup
+
+<Steps>
+
+<Step title="Full logical backup">
+
+```bash
+mysqldump -h0 -P9306 manticore > manticore_backup.sql
+```
+
+</Step>
+
+<Step title="Backup with REPLACE and batching (for reindexing)">
+
+```bash
+mysqldump -h0 -P9306 --replace --net-buffer-length=16m -etc manticore tbl > tbl.sql
+```
+
+</Step>
+
+<Step title="Backup in replication mode">
+
+```bash
+mysqldump -etc --replace -h0 -P9306 -ucluster manticore \
+  --skip-lock-tables cluster:tbl | mysql -P9306 -h0
+```
+
+This generates `REPLACE INTO cluster:table_name ...` statements suitable for reinserting into a replicated cluster.
+
+</Step>
+
+</Steps>
+
+### Restore
+
+```bash
+mysql -h0 -P9306 < manticore_backup.sql
+```
+
+For plain mode (no `CREATE TABLE` in dump):
+
+```bash
+# First, truncate the target table manually
+mysql -h0 -P9306 -e "TRUNCATE TABLE products"
+
+# Restore with -t (skip CREATE TABLE)
+mysqldump -t -h0 -P9306 manticore products > products_data.sql
+mysql -h0 -P9306 < products_data.sql
+```
+
+### Useful options
+
+| Option | Description |
+|--------|-------------|
+| `-t` | Skip `DROP`/`CREATE TABLE` — useful for reindexing |
+| `--no-data` | Export schema only (no data) |
+| `--replace` | Use `REPLACE` instead of `INSERT` |
+| `--net-buffer-length=16M` | Batch documents into larger packets |
+| `-e` | Group documents into extended insert batches |
+| `-c` | Preserve column names in output |
+| `--ignore-table=manticore.tbl` | Skip a specific table |
+
+### Notes
+
+- `mysqldump` does not support distributed tables or tables with non-stored fields
+- For replication mode dumps, use `-ucluster` flag and `cluster_name:table_name` syntax
+- Use `--all-databases` cautiously; prefer explicitly naming the `manticore` database
+
+</Tab>
+
+</Tabs>
+
+---
+
+## S3-compatible backup and restore
+
+`manticore-backup` supports direct backup to and restore from S3-compatible storage (AWS S3, MinIO, Wasabi, Cloudflare R2, and others).
+
+### Configuration
+
+Set these environment variables before running the tool:
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `AWS_ACCESS_KEY_ID` | Yes | Access key (or `AWS_ACCESS_KEY`) |
+| `AWS_SECRET_ACCESS_KEY` | Yes | Secret key (or `AWS_SECRET_KEY`) |
+| `AWS_REGION` | No | AWS region (default: `us-east-1`) |
+| `AWS_ENDPOINT_URL` | No | Custom endpoint URL — **server only, no bucket name** |
+| `AWS_S3_ENCRYPTION` | No | Enable SSE-S3 server-side encryption (default: `1` for AWS, `0` for custom) |
+
+<Warning>
+`AWS_ENDPOINT_URL` must not include the bucket name. The bucket is provided in the `s3://bucket/prefix` argument. Including the bucket in the endpoint URL causes requests to fail.
+</Warning>
+
+### Usage examples
+
+```bash
+# Backup to AWS S3
+export AWS_ACCESS_KEY_ID=your_key
+export AWS_SECRET_ACCESS_KEY=your_secret
+manticore-backup --backup-dir=s3://my-bucket/backups
+
+# Restore from S3
+manticore-backup --restore --backup-dir=s3://my-bucket/backups
+manticore-backup --restore=backup-20221004171839 --backup-dir=s3://my-bucket/backups
+
+# MinIO (disable encryption)
+export AWS_ACCESS_KEY_ID=minioadmin
+export AWS_SECRET_ACCESS_KEY=minioadmin
+export AWS_ENDPOINT_URL=http://localhost:9000
+export AWS_S3_ENCRYPTION=0
+manticore-backup --backup-dir=s3://my-bucket/backups
+
+# Cloudflare R2
+export AWS_ACCESS_KEY_ID=your_r2_access_key
+export AWS_SECRET_ACCESS_KEY=your_r2_secret_key
+export AWS_ENDPOINT_URL=https://<account_id>.r2.cloudflarestorage.com
+export AWS_REGION=auto
+export AWS_S3_ENCRYPTION=0
+manticore-backup --backup-dir=s3://my-bucket/backups
+```
+
+### Required IAM permissions
+
+| Operation | Required permission |
+|-----------|-------------------|
+| Backup | `s3:PutObject` |
+| Restore | `s3:GetObject` |
+| List backups | `s3:ListBucket` |
+
+---
+
+## Table compaction with OPTIMIZE TABLE
+
+Real-time tables accumulate disk chunks over time as data is inserted. Fragmented tables with many disk chunks can degrade search performance. `OPTIMIZE TABLE` merges disk chunks and removes deleted-document tombstones.
+
+### Automatic optimization
+
+By default, Manticore automatically runs OPTIMIZE in the background. Control this with `auto_optimize`:
+
+```ini
+searchd {
+    auto_optimize = 1    # enabled (default)
+    auto_optimize = 0    # disabled — run OPTIMIZE manually
+    auto_optimize = 2    # enabled, but threshold multiplied by 2
+}
+```
+
+### Manual OPTIMIZE
+
+```sql
+-- Queue an asynchronous optimization
+OPTIMIZE TABLE products
+
+-- Run synchronously (wait for completion)
+OPTIMIZE TABLE products OPTION sync=1
+
+-- Compact to a specific number of disk chunks
+OPTIMIZE TABLE products OPTION cutoff=4
+```
+
+### Throttling I/O impact
+
+Control the I/O impact of OPTIMIZE to avoid affecting search performance:
+
+```ini
+searchd {
+    rt_merge_iops       = 40   # max I/O ops per second
+    rt_merge_maxiosize  = 1M   # max I/O size per operation
+}
+```
+
+Control parallelism:
+
+```ini
+searchd {
+    parallel_chunk_merges = 2  # parallel merge jobs
+    merge_chunks_per_job  = 2  # chunks merged per job (N-way merge)
+}
+```
+
+These can also be changed at runtime:
+
+```sql
+SET GLOBAL parallel_chunk_merges = 4;
+SET GLOBAL merge_chunks_per_job  = 3;
+```
+
+<Note>
+`OPTIMIZE TABLE` keeps the table online and searchable throughout the process. Writes are blocked only for a very brief moment when individual disk chunks are renamed after merging.
+</Note>

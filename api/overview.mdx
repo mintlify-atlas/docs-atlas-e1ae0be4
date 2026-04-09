@@ -1,0 +1,160 @@
+---
+title: "HTTP JSON API Overview"
+description: "Overview of the Manticore Search HTTP JSON API: endpoints, base URL, content type, Elasticsearch compatibility, and a quick start example."
+---
+
+Manticore Search exposes a REST API over HTTP that accepts and returns JSON. You can use it to search, insert, update, delete documents, and run SQL commands — all over a simple HTTP interface.
+
+## Connection
+
+By default, Manticore listens on port **9308** for HTTP connections.
+
+```
+http://localhost:9308
+```
+
+All requests must set the `Content-Type: application/json` header (except for `/bulk`, which uses `application/x-ndjson`). No authentication is required by default.
+
+```bash
+curl -X POST http://localhost:9308/search \
+  -H "Content-Type: application/json" \
+  -d '{"table": "products", "query": {"match": {"*": "bag"}}}'
+```
+
+## Available endpoints
+
+<CardGroup cols={2}>
+  <Card title="Search" icon="magnifying-glass" href="/api/search">
+    Query documents using full-text search, filters, sorting, facets, and KNN
+    vector search.
+
+    `POST /search`
+  </Card>
+  <Card title="Index (CRUD)" icon="database" href="/api/index">
+    Insert, replace, update, and delete documents. Bulk operations via
+    `/bulk`.
+
+    `POST /insert` · `POST /replace` · `POST /update` · `POST /delete` · `POST /bulk`
+  </Card>
+  <Card title="Utilities" icon="terminal" href="/api/utils">
+    Execute SQL statements over HTTP, and work with percolate tables.
+
+    `POST /cli` · `/pq/{table}/doc` · `/pq/{table}/search`
+  </Card>
+</CardGroup>
+
+### Full endpoint reference
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/search` | Full-text and attribute search |
+| `GET`  | `/search` | Same as POST /search (query string params) |
+| `POST` | `/insert` | Insert a document |
+| `POST` | `/replace` | Replace (upsert) a document |
+| `POST` | `/update` | Update document attributes |
+| `POST` | `/delete` | Delete documents |
+| `POST` | `/bulk` | Batch insert, replace, update, or delete (NDJSON) |
+| `POST` | `/cli` | Execute a SQL statement |
+| `PUT`  | `/pq/{table}/doc/{id}` | Add a percolate query rule |
+| `POST` | `/pq/{table}/search` | Match a document against stored percolate rules |
+
+## Elasticsearch compatibility
+
+Manticore supports a subset of the Elasticsearch API, allowing many ES clients and tools to connect without modification. The following ES-style endpoints are available (some require [Manticore Buddy](https://github.com/manticoresoftware/manticoresearch-buddy)):
+
+| ES endpoint | Manticore equivalent |
+|-------------|----------------------|
+| `POST /{table}/_create/{id}` | Insert a document |
+| `PUT /{table}/_doc/{id}` | Replace a document |
+| `POST /{table}/_update/{id}` | Partial replace |
+| `POST /_bulk` | Batch operations (NDJSON) |
+| `POST /{table}/_search` | Search |
+
+<Note>
+Elasticsearch compatibility endpoints that depend on Manticore Buddy will return an error if Buddy is not installed. Install it alongside Manticore Search for full compatibility.
+</Note>
+
+## Request and response format
+
+All request bodies are JSON objects. All responses are JSON objects.
+
+A typical search response looks like:
+
+```json
+{
+  "took": 3,
+  "timed_out": false,
+  "hits": {
+    "total": 42,
+    "total_relation": "eq",
+    "hits": [
+      {
+        "_id": 1,
+        "_score": 2319,
+        "_source": {
+          "title": "Example document",
+          "price": 19.85
+        }
+      }
+    ]
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `took` | Query execution time in milliseconds |
+| `timed_out` | Whether the query timed out |
+| `hits.total` | Total number of matched documents |
+| `hits.total_relation` | `"eq"` (exact count) or `"gte"` (lower bound) |
+| `hits.hits` | Array of matched documents |
+| `hits.hits[]._id` | Document ID |
+| `hits.hits[]._score` | Relevance score |
+| `hits.hits[]._source` | Document fields |
+
+## Quick start
+
+**Insert a document:**
+
+```bash
+curl -X POST http://localhost:9308/insert \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "id": 1,
+    "doc": {
+      "title": "Crossbody Bag with Tassel",
+      "price": 19.85
+    }
+  }'
+```
+
+**Search for it:**
+
+```bash
+curl -X POST http://localhost:9308/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "query": {
+      "match": { "*": "bag" }
+    }
+  }'
+```
+
+**Run a SQL command:**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d 'SHOW TABLES'
+```
+
+## OpenAPI specification
+
+The complete Manticore HTTP JSON API is documented as an OpenAPI specification. The machine-readable YAML file is available at:
+
+```
+https://raw.githubusercontent.com/manticoresoftware/openapi/master/manticore.yml
+```
+
+You can visualize it with the [Swagger Editor](https://editor.swagger.io).

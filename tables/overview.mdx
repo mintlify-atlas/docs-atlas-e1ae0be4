@@ -1,0 +1,240 @@
+---
+title: "Tables Overview"
+description: "An overview of Manticore Search table types: Real-Time, Plain, Distributed, and Percolate — when to use each and how to create them."
+---
+
+Manticore Search organizes data into **tables** (also called indexes). Each table type is designed for a specific class of workload. Understanding the differences helps you choose the right architecture for your use case.
+
+## Table Types
+
+<CardGroup cols={2}>
+  <Card title="Real-Time" icon="bolt">
+    Supports live inserts, updates, and deletes. Changes are immediately searchable. The default choice for most applications.
+  </Card>
+  <Card title="Plain" icon="database">
+    Built once from an external source (database, file). Immutable after creation. Best for large, infrequently changing datasets.
+  </Card>
+  <Card title="Distributed" icon="network-wired">
+    A virtual table that fans queries out to multiple local or remote tables. Enables horizontal scaling and the main+delta pattern.
+  </Card>
+  <Card title="Percolate" icon="filter">
+    Stores search queries rather than documents. Used for "reverse search" — you push a document and Manticore tells you which stored queries match it.
+  </Card>
+</CardGroup>
+
+---
+
+## Real-Time Table
+
+A real-time (RT) table lets you add, update, and delete documents and immediately search them. Internally it consists of a **RAM chunk** (in-memory accumulator) and one or more **disk chunks** (persistent, plain-table format). When the RAM chunk fills up to `rt_mem_limit`, it is flushed to a new disk chunk.
+
+**Use when:** You need live ingest — e-commerce catalogs, user-generated content, log search, or any workload where data changes frequently.
+
+### Creating a Real-Time Table
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    CREATE TABLE products (
+        title   text,
+        price   float,
+        in_stock bool,
+        tags    multi
+    ) morphology='stem_en';
+    ```
+  </Tab>
+  <Tab title="Config (plain mode)">
+    ```ini
+    table products {
+        type          = rt
+        path          = /var/lib/manticore/products
+        rt_field      = title
+        stored_fields = title
+        rt_attr_float = price
+        rt_attr_bool  = in_stock
+        rt_attr_multi = tags
+    }
+    ```
+  </Tab>
+  <Tab title="HTTP">
+    ```json
+    POST /cli -d "CREATE TABLE products(title text, price float, in_stock bool, tags multi) morphology='stem_en'"
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  RT tables are supported in both RT mode (no config file schema needed) and plain mode (config file definition). Replication is only available in RT mode.
+</Note>
+
+### Capabilities
+
+- Insert, update, and delete documents at any time
+- Immediate searchability after each write
+- Online schema changes via `ALTER TABLE`
+- Auto-ID generation (no need to supply document IDs)
+- `CREATE TABLE … LIKE old_table [WITH DATA]` to copy a table
+
+### Limitations
+
+- Cannot use the `indexer` tool for bulk loading
+- Cannot attach external data sources directly
+
+---
+
+## Plain Table
+
+A plain table is built once by the `indexer` tool from an external data source (SQL database, XML, CSV/TSV). After creation it is **immutable** — you cannot insert or delete documents. Numeric attributes can be updated in-place. To refresh data, you rebuild and **rotate** the table.
+
+**Use when:** Your data rarely changes and is large enough that rebuilding a real-time table would be impractical. Also used as the "main" table in a **main+delta** architecture.
+
+### Creating a Plain Table
+
+```ini
+source forum_src {
+    type     = mysql
+    sql_host = localhost
+    sql_user = myuser
+    sql_pass = mypass
+    sql_db   = mydb
+    sql_query = SELECT id, title, body, author_id, post_date FROM posts
+
+    sql_attr_uint      = author_id
+    sql_attr_timestamp = post_date
+}
+
+table forum {
+    type   = plain
+    source = forum_src
+    path   = /var/lib/manticore/forum
+}
+```
+
+Then build it with:
+
+```bash
+sudo -u manticore indexer --rotate forum
+```
+
+<Warning>
+  Plain tables are only supported in **plain mode** (schema defined in config). They are not available via `CREATE TABLE` SQL syntax.
+</Warning>
+
+### Capabilities
+
+- High-throughput bulk indexing via `indexer`
+- Connect to MySQL, PostgreSQL, XML, CSV/TSV, ODBC sources
+- In-place update of numeric and MVA attributes
+- Table rotation for zero-downtime refreshes
+
+### Limitations
+
+- Cannot add or delete documents after building
+- Cannot create or alter schema online
+- Requires explicit document IDs from the data source
+
+---
+
+## Distributed Table
+
+A distributed table is a **virtual** table that routes search queries to a set of local or remote agents and merges their results. It does not store any data itself.
+
+**Use when:** Your data is split across multiple servers (sharding) or you use the main+delta pattern with a large plain table and a small real-time table for recent data.
+
+### Creating a Distributed Table
+
+<Tabs>
+  <Tab title="Local distribution">
+    ```sql
+    CREATE TABLE products_dist TYPE='distributed'
+        local='products_main'
+        local='products_delta';
+    ```
+  </Tab>
+  <Tab title="Remote agents (config)">
+    ```ini
+    table products_dist {
+        type    = distributed
+        local   = products_main
+        local   = products_delta
+        agent   = 192.168.1.2:9312:products_shard1
+        agent   = 192.168.1.3:9312:products_shard2
+    }
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Distributed tables support both local tables and remote agents. Agents can be other `searchd` instances, enabling horizontal scaling across many machines.
+</Note>
+
+---
+
+## Percolate Table
+
+A percolate (PQ) table stores **search queries** instead of documents. When you call a percolate query, you provide a document and Manticore returns which stored queries match it. This is sometimes called "reverse search" or "prospective search."
+
+**Use when:** You want to push notifications — e.g., alert users when new content matches their saved searches, or route incoming events to registered handlers.
+
+### Creating a Percolate Table
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    CREATE TABLE alerts (
+        title text,
+        category string,
+        priority int
+    ) type='pq';
+    ```
+  </Tab>
+  <Tab title="Config">
+    ```ini
+    table alerts {
+        type           = percolate
+        path           = /var/lib/manticore/alerts
+        rt_field       = title
+        rt_attr_string = category
+        rt_attr_uint   = priority
+    }
+    ```
+  </Tab>
+</Tabs>
+
+Once created, you add search queries as "rules":
+
+```sql
+INSERT INTO alerts (query, filters, tags)
+VALUES ('breaking news', 'priority>=3', 'news,urgent');
+```
+
+Then run a percolate query to check which rules match an incoming document:
+
+```sql
+CALL PQ('alerts', '{"title": "Breaking: Major earthquake hits region", "priority": 5}');
+```
+
+---
+
+## Table Types & Modes Reference
+
+| Table type  | RT mode (online) | Plain mode (config) |
+|-------------|:---:|:---:|
+| Real-time   | ✓   | ✓   |
+| Plain       | ✗   | ✓   |
+| Percolate   | ✓   | ✓   |
+| Distributed | ✓   | ✓   |
+| Template    | ✗   | ✓   |
+
+<Info>
+  **RT mode** (also called "online schema management") requires only a `data_dir` in `searchd` config. Tables are created via SQL commands and stored inside `data_dir`. This is the recommended mode for new deployments.
+
+  **Plain mode** defines all tables in the configuration file. Manticore reads the schema on startup. Table names are case-sensitive in this mode.
+</Info>
+
+## Next Steps
+
+- [Data Types](/tables/data-types) — learn about all field and attribute types
+- [NLP & Tokenization](/tables/nlp-tokenization) — configure full-text analysis
+- [Insert, Update & Delete](/data/insert-update-delete) — add and modify data
+- [Data from External Sources](/data/external-sources) — bulk-load from databases and files

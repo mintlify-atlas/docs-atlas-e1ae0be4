@@ -1,0 +1,542 @@
+---
+title: "SHOW Commands & Utilities"
+description: "Reference for Manticore Search SHOW commands, CALL statements, OPTIMIZE, FLUSH, and other utility SQL statements."
+---
+
+## Overview
+
+Manticore provides a rich set of introspection and utility commands for inspecting tables, server state, query metadata, and for performing maintenance operations.
+
+---
+
+## SHOW TABLES
+
+Lists all active tables and their types.
+
+```sql
+SHOW TABLES;
+```
+
+```sql
++----------+-------------+
+| Index    | Type        |
++----------+-------------+
+| dist     | distributed |
+| plain    | local       |
+| pq       | percolate   |
+| rt       | rt          |
+| template | template    |
++----------+-------------+
+```
+
+Filter by name pattern:
+
+```sql
+SHOW TABLES LIKE 'prod%';
+```
+
+---
+
+## DESCRIBE / DESC
+
+Lists the columns of a table with their types and properties.
+
+```sql
+DESC products;
+-- or
+DESCRIBE products;
+```
+
+```sql
++-------------+-----------+----------------+
+| Field       | Type      | Properties     |
++-------------+-----------+----------------+
+| id          | bigint    |                |
+| title       | text      | indexed stored |
+| price       | float     |                |
+| category_id | uint      |                |
+| tags        | mva       |                |
+| meta        | json      |                |
++-------------+-----------+----------------+
+```
+
+Filter by field name:
+
+```sql
+DESC products LIKE '%price%';
+```
+
+For percolate tables, view the stored-query schema vs. the expected document schema:
+
+```sql
+DESC pq_alerts;          -- shows the PQ query schema
+DESC pq_alerts TABLE;    -- shows the expected document schema
+```
+
+---
+
+## SHOW CREATE TABLE
+
+Prints the `CREATE TABLE` statement used to create a table.
+
+```sql
+SHOW CREATE TABLE products\G
+```
+
+```sql
+       Table: products
+Create Table: CREATE TABLE products (
+title text indexed stored,
+price float,
+category_id uint
+) morphology='stem_en'
+```
+
+Control how external file settings are displayed:
+
+```sql
+-- show content of wordforms/stopwords files inline
+SHOW CREATE TABLE products OPTION output_words='list';
+
+-- show file paths instead
+SHOW CREATE TABLE products OPTION output_words='file';
+```
+
+---
+
+## SHOW META
+
+Displays metadata about the most recently executed query. Must be called in the same session immediately after the query.
+
+```sql
+SELECT id, story_author FROM hn_small WHERE MATCH('one|two|three') LIMIT 5;
+SHOW META;
+```
+
+```sql
++----------------+---------------------------------------+
+| Variable_name  | Value                                 |
++----------------+---------------------------------------+
+| total          | 5                                     |
+| total_found    | 2308                                  |
+| total_relation | eq                                    |
+| time           | 0.001                                 |
+| keyword[0]     | one                                   |
+| docs[0]        | 224387                                |
+| hits[0]        | 310327                                |
+| keyword[1]     | three                                 |
+| docs[1]        | 18181                                 |
+| hits[1]        | 21102                                 |
+| index          | comment_ranking:SecondaryIndex (100%) |
++----------------+---------------------------------------+
+```
+
+### Key fields
+
+| Field | Description |
+|-------|-------------|
+| `total` | Number of matches actually returned to the client |
+| `total_found` | Estimated total matches in the table |
+| `total_relation` | `eq` (exact) or `gte` (lower bound) |
+| `time` | Query execution time in seconds |
+| `keyword[N]` | N-th keyword used |
+| `docs[N]` | Number of documents containing keyword N |
+| `hits[N]` | Total occurrences of keyword N |
+| `index` | Secondary index usage information |
+| `multiplier` | Number of merged facet queries (when using FACET) |
+
+Filter output with `LIKE`:
+
+```sql
+SHOW META LIKE 'total%';
+```
+
+Run both the query and `SHOW META` as a multi-statement to avoid race conditions with connection pools:
+
+```sql
+SELECT id FROM products WHERE MATCH('laptop') LIMIT 10; SHOW META;
+```
+
+### SHOW META after CALL PQ
+
+```sql
+CALL PQ ('pq_alerts', ('{"title":"server down", "gid":3}')); SHOW META;
+```
+
+```sql
++-----------------------+-----------+
+| Variable name         | Value     |
++-----------------------+-----------+
+| total                 | 0.000 sec |
+| queries_matched       | 1         |
+| queries_failed        | 0         |
+| document_matched      | 1         |
+| total_queries_stored  | 5         |
+| term_only_queries     | 4         |
+| fast_rejected_queries | 3         |
++-----------------------+-----------+
+```
+
+---
+
+## SHOW STATUS
+
+Displays server-wide performance counters.
+
+```sql
+SHOW STATUS;
+
+-- filter by pattern
+SHOW STATUS LIKE 'qcache%';
+SHOW STATUS LIKE '%stats_ms%';
+```
+
+Key counters:
+
+| Counter | Description |
+|---------|-------------|
+| `uptime` | Server uptime in seconds |
+| `connections` | Total connections since start |
+| `command_search` | Search query count |
+| `command_insert` | Insert count |
+| `workers_total` | Total worker threads |
+| `workers_active` | Currently active threads |
+| `work_queue_length` | Jobs waiting in queue |
+| `search_stats_ms_avg` | Avg search time (1m/5m/15m windows) |
+| `insert_replace_stats_ms_avg` | Avg insert/replace time |
+| `qcache_hits` | Query cache hits |
+
+Performance stats use three values representing 1-minute, 5-minute, and 15-minute sliding windows:
+
+```sql
+SHOW STATUS LIKE '%stats_ms%';
+```
+
+```sql
++-------------------------------+-------------------+
+| Counter                       | Value             |
++-------------------------------+-------------------+
+| search_stats_ms_avg           | 0.188 0.188 0.192 |
+| search_stats_ms_min           | 0.058 0.058 0.045 |
+| search_stats_ms_max           | 0.278 0.278 0.310 |
+| search_stats_ms_pct95         | 0.278 0.278 0.298 |
+| search_stats_ms_pct99         | 0.278 0.278 0.308 |
++-------------------------------+-------------------+
+```
+
+---
+
+## SHOW VARIABLES
+
+Lists server-wide and session variables.
+
+```sql
+SHOW VARIABLES;
+SHOW GLOBAL VARIABLES;
+SHOW SESSION VARIABLES;
+
+-- filter by pattern
+SHOW VARIABLES LIKE '%log%';
+SHOW SESSION VARIABLES LIKE 'autocommit';
+```
+
+```sql
+mysql> SHOW GLOBAL VARIABLES;
++--------------------------+-----------+
+| Variable_name            | Value     |
++--------------------------+-----------+
+| autocommit               | 1         |
+| collation_connection     | libc_ci   |
+| query_log_format         | sphinxql  |
+| log_level                | info      |
+| max_allowed_packet       | 134217728 |
+| grouping_in_utc          | 0         |
++--------------------------+-----------+
+```
+
+---
+
+## SHOW WARNINGS
+
+Displays the warning produced by the most recent query.
+
+```sql
+SELECT * FROM products WHERE MATCH('"laptop"/3');
+SHOW WARNINGS\G
+```
+
+```sql
+  Level: warning
+   Code: 1000
+Message: quorum threshold too high (words=2, thresh=3);
+         replacing quorum operator with AND operator
+```
+
+---
+
+## SHOW TABLE STATUS
+
+Shows current status and statistics for a specific table.
+
+```sql
+SHOW TABLE products STATUS;
+```
+
+---
+
+## SHOW TABLE SETTINGS
+
+Shows the settings of a specific table.
+
+```sql
+SHOW TABLE products SETTINGS;
+```
+
+---
+
+## CALL SUGGEST / CALL QSUGGEST
+
+Returns spell-correction suggestions for a given keyword. `CALL QSUGGEST` works on a full query string.
+
+```sql
+-- suggest corrections for a single word
+CALL SUGGEST('labtop', 'products');
+
+-- with options
+CALL SUGGEST('labtop', 'products', 5 AS limit, 0.7 AS delta_len, 3 AS max_edits);
+```
+
+```sql
+-- suggest from a full query string (picks the last word)
+CALL QSUGGEST('wireles keyboarrds', 'products');
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `limit` | 5 | Max suggestions to return |
+| `max_edits` | 4 | Max edit distance |
+| `result_stats` | 0 | Return docs/distance stats |
+| `delta_len` | 3 | Max length difference from query |
+
+---
+
+## CALL KEYWORDS
+
+Tokenizes a query string and returns how keywords are processed. Useful for debugging morphology and tokenization settings.
+
+```sql
+CALL KEYWORDS('running quickly', 'products');
+```
+
+```sql
++------+-----------+------------+
+| qpos | tokenized | normalized |
++------+-----------+------------+
+|    1 | running   | run        |
+|    2 | quickly   | quick      |
++------+-----------+------------+
+```
+
+Show hit counts per keyword:
+
+```sql
+CALL KEYWORDS('running', 'products', 1 AS stats);
+```
+
+---
+
+## CALL PQ
+
+Runs a percolate query — tests a document (or batch of documents) against stored queries in a percolate table.
+
+```sql
+-- single document
+CALL PQ ('pq_alerts', '{"title": "server is down", "gid": 3}');
+
+-- multiple documents
+CALL PQ ('pq_alerts', (
+    '{"title": "disk full"}',
+    '{"title": "CPU spike", "gid": 5}'
+));
+
+-- with verbose metadata
+CALL PQ ('pq_alerts', '{"title": "outage"}', 1 AS verbose);
+
+-- return matching query details
+CALL PQ ('pq_alerts', '{"title": "outage"}', 1 AS query);
+```
+
+| Option | Description |
+|--------|-------------|
+| `verbose` | Include extra timing stats in SHOW META |
+| `query` | Return the stored query alongside its ID |
+| `docs` | Include per-document match details |
+
+---
+
+## OPTIMIZE TABLE
+
+Merges RT table disk chunks to improve search performance. The operation runs in the background.
+
+```sql
+OPTIMIZE TABLE products;
+
+-- with cutoff: merge until at most N disk chunks remain
+OPTIMIZE TABLE products OPTION cutoff=4;
+```
+
+<Note>
+`OPTIMIZE TABLE` is non-blocking. The server continues serving queries during optimization. Use `SHOW TABLE products STATUS` to monitor progress.
+</Note>
+
+---
+
+## FLUSH TABLE
+
+Writes the RT table's RAM chunk to disk as a new disk chunk.
+
+```sql
+FLUSH TABLE products;
+```
+
+---
+
+## FLUSH RAMCHUNK
+
+Force-creates a new disk chunk from the current RAM chunk without waiting for the `rt_flush_period` timeout.
+
+```sql
+FLUSH RAMCHUNK products;
+```
+
+---
+
+## FLUSH ATTRIBUTES
+
+Ensures all in-memory attribute updates are flushed to disk. Returns a tag representing the current disk state.
+
+```sql
+FLUSH ATTRIBUTES;
+```
+
+```sql
++------+
+| tag  |
++------+
+|    3 |
++------+
+```
+
+---
+
+## SHOW THREADS
+
+Lists currently active client threads and their queries.
+
+```sql
+SHOW THREADS;
+
+-- show only threads that have been running longer than 500ms
+SHOW THREADS OPTION columns=4000;
+```
+
+---
+
+## SHOW SCROLL
+
+Returns the scroll token for cursor-based pagination after a `SELECT` with `ORDER BY ... id`.
+
+```sql
+SELECT weight(), id FROM products WHERE MATCH('laptop') ORDER BY weight() DESC, id ASC LIMIT 20;
+SHOW SCROLL;
+```
+
+```sql
++------------------------------+
+| scroll_token                 |
++------------------------------+
+| eyJvcmRlcl9ieV9zdHI... (b64) |
++------------------------------+
+```
+
+---
+
+## SHOW SETTINGS
+
+Displays active server configuration from the configuration file, including the path to the config and the running process ID.
+
+```sql
+SHOW SETTINGS;
+```
+
+```sql
++--------------------------+-------------------------------------+
+| Setting_name             | Value                               |
++--------------------------+-------------------------------------+
+| configuration_file       | /etc/manticoresearch/manticore.conf |
+| worker_pid               | 1234                                |
+| searchd.listen           | 0.0.0:9312                          |
+| searchd.listen           | 0.0.0:9306:mysql                    |
+| searchd.data_dir         | /var/lib/manticore                  |
++--------------------------+-------------------------------------+
+```
+
+---
+
+## EXPLAIN QUERY
+
+Shows the query execution plan without running the query.
+
+```sql
+EXPLAIN QUERY products WHERE MATCH('laptop') AND price < 1000\G
+```
+
+---
+
+## SHOW PLAN
+
+Shows the execution plan of the most recently executed query.
+
+```sql
+SELECT * FROM products WHERE MATCH('laptop') LIMIT 5;
+SHOW PLAN\G
+```
+
+---
+
+## SHOW PROFILE
+
+Shows profiling information for the last query (requires `SET profiling=1`).
+
+```sql
+SET profiling=1;
+SELECT * FROM products WHERE MATCH('laptop') LIMIT 5;
+SHOW PROFILE;
+```
+
+---
+
+## RELOAD TABLE / RELOAD TABLES
+
+Rotate (replace) a plain table with a newly built version from the `indexer`.
+
+```sql
+-- rotate a single plain table
+RELOAD TABLE products_plain;
+
+-- rotate all plain tables
+RELOAD TABLES;
+```
+
+---
+
+## ATTACH TABLE
+
+Move data from a plain table into an RT table.
+
+```sql
+ATTACH TABLE products_plain TO TABLE products_rt;
+
+-- only move newer documents
+ATTACH TABLE products_plain TO TABLE products_rt WITH TRUNCATE;
+```

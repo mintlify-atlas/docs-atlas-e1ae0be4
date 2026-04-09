@@ -1,0 +1,313 @@
+---
+title: "Installation"
+description: "Install Manticore Search on Docker, Ubuntu, Debian, CentOS, RHEL, macOS, or Windows."
+---
+
+Manticore Search runs on Linux (Debian-based and RHEL-based), macOS, and Windows. A Docker image is available for all platforms.
+
+<Note>
+  Manticore listens on three ports after starting:
+  - **9306** — MySQL protocol (MySQL clients, `mysql` CLI)
+  - **9308** — HTTP/HTTPS (JSON API, curl, HTTP clients)
+  - **9312** — Binary API (Manticore nodes and binary clients)
+</Note>
+
+<Tabs>
+
+<Tab title="Docker">
+
+Docker images are published on [Docker Hub](https://hub.docker.com/r/manticoresearch/manticore/).
+
+Pull the image:
+
+```bash
+docker pull manticoresearch/manticore
+```
+
+**Sandbox (no persistent data):**
+
+```bash
+docker run --name manticore --rm -d manticoresearch/manticore \
+  && echo "Waiting for Manticore to start..." \
+  && until docker logs manticore 2>&1 | grep -q "accepting connections"; do sleep 1; echo -n .; done \
+  && echo \
+  && docker exec -it manticore mysql \
+  && docker stop manticore
+```
+
+This starts Manticore, waits for it to be ready, opens a MySQL session, and removes the container when you exit. No data is persisted.
+
+**Production (with persistent data):**
+
+```bash
+docker run --name manticore \
+  -v $(pwd)/data:/var/lib/manticore \
+  -p 127.0.0.1:9306:9306 \
+  -p 127.0.0.1:9308:9308 \
+  -d manticoresearch/manticore
+```
+
+This mounts `./data/` as the data directory and exposes the MySQL and HTTP ports on localhost only. Manticore Columnar Library and Manticore Buddy are enabled automatically.
+
+**Connect via MySQL after starting:**
+
+```bash
+mysql -h 127.0.0.1 -P 9306
+```
+
+</Tab>
+
+<Tab title="Ubuntu / Debian">
+
+### Supported releases
+
+**Ubuntu:** 18.04 (Bionic), 20.04 (Focal), 21.04 (Hirsute), 22.04 (Jammy), 24.04 (Noble)
+
+**Debian:** 11 (Bullseye), 12 (Bookworm), 13 (Trixie)
+
+**Mint:** 19, 20, 21
+
+### Install via APT
+
+<CodeGroup>
+
+```bash Add repository
+wget https://repo.manticoresearch.com/manticore-repo.noarch.deb
+sudo dpkg -i manticore-repo.noarch.deb
+sudo apt update
+```
+
+```bash Install Manticore
+sudo apt install manticore manticore-columnar-lib
+```
+
+```bash Start the service
+sudo systemctl start manticore
+```
+
+</CodeGroup>
+
+The `manticore-columnar-lib` package provides columnar storage and automatic secondary indexes. Install it alongside `manticore` for the best performance on large datasets.
+
+**Enable Manticore to start on boot:**
+
+```bash
+sudo systemctl enable manticore
+```
+
+**Check service status:**
+
+```bash
+sudo systemctl status manticore
+```
+
+### Upgrading from an older version
+
+If you are upgrading to Manticore 6 from an older version, remove old packages first to avoid conflicts:
+
+```bash
+sudo apt remove manticore*
+```
+
+Your data and configuration file are preserved.
+
+### Development (nightly) packages
+
+```bash
+wget https://repo.manticoresearch.com/manticore-dev-repo.noarch.deb
+sudo dpkg -i manticore-dev-repo.noarch.deb
+sudo apt update
+sudo apt install manticore
+```
+
+</Tab>
+
+<Tab title="CentOS / RHEL">
+
+### Supported releases
+
+- CentOS 8, RHEL 8, Oracle Linux 8, CentOS Stream 8
+- Amazon Linux 2
+- CentOS 9, RHEL 9, AlmaLinux 9
+- AlmaLinux 10 and other RHEL 10-based distributions
+
+### Install via YUM
+
+<CodeGroup>
+
+```bash Add repository
+sudo yum install https://repo.manticoresearch.com/manticore-repo.noarch.rpm
+```
+
+```bash Install Manticore
+sudo yum install manticore manticore-columnar-lib
+```
+
+```bash Start the service
+sudo systemctl start manticore
+```
+
+</CodeGroup>
+
+The `manticore-columnar-lib` package provides columnar storage and automatic secondary indexes. Install it alongside `manticore` for the best performance on large datasets.
+
+**Enable Manticore to start on boot:**
+
+```bash
+sudo systemctl enable manticore
+```
+
+**Check service status:**
+
+```bash
+sudo systemctl status manticore
+```
+
+### Upgrading from an older version
+
+If you are upgrading to Manticore 6 from an older version, remove old packages first to avoid conflicts:
+
+```bash
+sudo yum --setopt=tsflags=noscripts remove manticore*
+```
+
+Your data is preserved. If you modified the configuration file, it will be saved to `/etc/manticoresearch/manticore.conf.rpmsave`.
+
+### Development (nightly) packages
+
+```bash
+sudo yum -y install https://repo.manticoresearch.com/manticore-repo.noarch.rpm
+sudo yum -y --disablerepo=manticore --enablerepo manticore-dev install manticore
+```
+
+</Tab>
+
+<Tab title="macOS">
+
+Install Manticore via Homebrew:
+
+```bash
+brew install manticoresoftware/tap/manticoresearch manticoresoftware/tap/manticore-extra
+```
+
+Start Manticore as a brew service:
+
+```bash
+brew services start manticoresearch
+```
+
+The default configuration file is located at:
+- `/usr/local/etc/manticoresearch/manticore.conf` (Intel Macs)
+- `/opt/homebrew/etc/manticoresearch/manticore.conf` (Apple Silicon)
+
+**Check service status:**
+
+```bash
+brew services info manticoresearch
+```
+
+**Stop the service:**
+
+```bash
+brew services stop manticoresearch
+```
+
+### Development (nightly) packages
+
+```bash
+brew tap manticoresoftware/tap-dev
+brew install manticoresoftware/tap-dev/manticore-dev
+brew services start manticore-dev
+```
+
+<Note>
+  If you plan to use `indexer` to fetch data from MySQL, PostgreSQL, or an ODBC database, you may need additional libraries such as `mysql@5.7`, `libpq`, or `unixodbc`.
+</Note>
+
+</Tab>
+
+<Tab title="Windows">
+
+### Recommended: WSL2 (Windows Subsystem for Linux)
+
+WSL2 is the recommended method for installing Manticore on Windows. It supports replication and does not require Docker.
+
+**Requirements:** Windows 10 version 2004 or later, or Windows 11.
+
+1. Enable WSL2 by following the [official Microsoft guide](https://docs.microsoft.com/en-us/windows/wsl/install).
+2. Open your WSL2 Linux terminal and follow the [Ubuntu/Debian installation](#tab-ubuntu--debian) steps.
+
+### Alternative: Native Windows installer
+
+Native Windows binaries are available but require Docker Desktop for [Manticore Buddy](https://github.com/manticoresoftware/manticoresearch-buddy) and do not support replication.
+
+<Warning>
+  Native Windows binaries do not support replication. Use WSL2 if you need replication.
+</Warning>
+
+1. Install and start Docker Desktop.
+2. Download the Manticore installer from [manticoresearch.com/install](https://manticoresearch.com/install/) and run it.
+3. Choose the installation directory.
+4. Select all components (recommended).
+5. Manticore comes with a preconfigured `manticore.conf` in RT mode — no additional configuration is needed.
+6. Start Manticore from the Services snap-in of the Microsoft Management Console.
+
+**Connect via MySQL on Windows:**
+
+```bat
+mysql -P9306 -h127.0.0.1
+```
+
+<Note>
+  On Windows, use `localhost` or `127.0.0.1` explicitly when connecting. The `-h0` shorthand used in other examples does not work on Windows.
+</Note>
+
+### Install as a Windows service (manual)
+
+To install the search daemon as a Windows service manually:
+
+```bat
+\path\to\searchd.exe --install --config \path\to\manticore.conf --servicename Manticore
+```
+
+Use the full path to the configuration file — a relative path will not work once the service starts.
+
+</Tab>
+
+</Tabs>
+
+## Kubernetes
+
+Install Manticore with Helm:
+
+```bash
+helm repo add manticoresearch https://helm.manticoresearch.com
+helm install manticore -n manticore --create-namespace manticoresearch/manticoresearch
+```
+
+See the [Helm chart documentation](https://github.com/manticoresoftware/manticoresearch-helm#installation) for configuration options.
+
+## Verify the installation
+
+After starting Manticore, connect via the MySQL CLI and run a quick check:
+
+```bash
+mysql -h 127.0.0.1 -P 9306
+```
+
+```sql
+show status;
+```
+
+You should see server status variables including `uptime` and `version`.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="bolt" href="/quick-start">
+    Create a table, insert documents, and run your first search in five steps.
+  </Card>
+  <Card title="Introduction" icon="book-open" href="/introduction">
+    Learn about Manticore's key features, architecture, and use cases.
+  </Card>
+</CardGroup>

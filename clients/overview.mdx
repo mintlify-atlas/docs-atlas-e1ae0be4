@@ -1,0 +1,135 @@
+---
+title: "Client SDKs overview"
+description: "Official Manticore Search client libraries for PHP, Python, JavaScript, TypeScript, Java, .NET, Go, Rust, and Elixir — all generated from the OpenAPI specification."
+---
+
+Manticore Search provides official client libraries for the most common programming languages. Every client wraps the [HTTP JSON API](/api/overview) and exposes three API classes:
+
+- **`IndexApi`** — insert, update, replace, and delete documents
+- **`SearchApi`** — full-text and attribute search
+- **`UtilsApi`** — run arbitrary SQL via the HTTP endpoint
+
+All clients are generated from the same [OpenAPI specification](https://github.com/manticoresoftware/manticoresearch-api-spec), so they share a consistent interface across languages.
+
+## Official clients
+
+<CardGroup cols={2}>
+  <Card title="PHP" icon="php" href="/clients/php">
+    Composer package. Supports the fluent `Index` helper as well as the low-level API classes.
+
+    `manticoresoftware/manticoresearch-php`
+  </Card>
+
+  <Card title="Python" icon="python" href="/clients/python">
+    Synchronous and async (`asyncio`) variants. Install from PyPI.
+
+    `manticoresearch` / `manticoresearch-async`
+  </Card>
+
+  <Card title="JavaScript" icon="js" href="/clients/javascript-typescript">
+    Node.js client using `require`. All API calls return Promises.
+
+    `manticoresearch`
+  </Card>
+
+  <Card title="TypeScript" icon="code" href="/clients/javascript-typescript">
+    Type-safe wrapper. Fully compatible with the JavaScript client API.
+
+    `manticoresearch-ts`
+  </Card>
+
+  <Card title="Java" icon="java" href="https://github.com/manticoresoftware/manticoresearch-java">
+    Maven/Gradle package. Generated from OpenAPI Generator.
+
+    `com.manticoresearch:manticoresearch`
+  </Card>
+
+  <Card title=".NET / C#" icon="microsoft" href="https://github.com/manticoresoftware/manticoresearch-net">
+    NuGet package targeting .NET Standard 2.0+.
+
+    `ManticoreSearch`
+  </Card>
+
+  <Card title="Go" icon="golang" href="https://github.com/manticoresoftware/manticoresearch-go">
+    Go module. Idiomatic API using `context` for cancellation and timeouts.
+
+    `github.com/manticoresoftware/manticoresearch-go`
+  </Card>
+
+  <Card title="Rust" icon="rust" href="https://github.com/manticoresoftware/manticoresearch-rust">
+    Async-first crate built on `reqwest` and `tokio`.
+
+    `manticoresearch`
+  </Card>
+
+  <Card title="Elixir" icon="code" href="https://github.com/manticoresoftware/manticoresearch-elixir">
+    Elixir client generated from the OpenAPI spec.
+
+    `manticoresearch`
+  </Card>
+</CardGroup>
+
+## Common API pattern
+
+All language clients expose the same three API classes. Once you have a configured client, usage looks like this:
+
+<CodeGroup>
+
+```php PHP
+$index = new \Manticoresearch\Index($client);
+$index->setName('products');
+
+// Insert documents
+$index->addDocuments([
+    ['title' => 'Crossbody Bag with Tassel', 'price' => 19.85],
+]);
+
+// Search
+$result = $index->search('@title bag')->get();
+```
+
+```python Python
+import manticoresearch
+
+config = manticoresearch.Configuration(host="http://127.0.0.1:9308")
+client = manticoresearch.ApiClient(config)
+
+indexApi   = manticoresearch.IndexApi(client)
+searchApi  = manticoresearch.SearchApi(client)
+utilsApi   = manticoresearch.UtilsApi(client)
+```
+
+```javascript JavaScript
+var Manticoresearch = require('manticoresearch');
+var client = new Manticoresearch.ApiClient();
+client.basePath = "http://127.0.0.1:9308";
+
+var indexApi  = new Manticoresearch.IndexApi(client);
+var searchApi = new Manticoresearch.SearchApi(client);
+var utilsApi  = new Manticoresearch.UtilsApi(client);
+```
+
+```typescript TypeScript
+import { Configuration, IndexApi, SearchApi, UtilsApi } from "manticoresearch-ts";
+
+const config    = new Configuration({ basePath: 'http://localhost:9308' });
+const indexApi  = new IndexApi(config);
+const searchApi = new SearchApi(config);
+const utilsApi  = new UtilsApi(config);
+```
+
+</CodeGroup>
+
+## MySQL protocol compatibility
+
+In addition to the HTTP-based clients, Manticore listens for MySQL connections on port `9306`. Any MySQL client, ORM, or driver that speaks the MySQL wire protocol works without additional configuration:
+
+```bash
+mysql -h 127.0.0.1 -P 9306
+```
+
+This means tools like `mysql`, `mycli`, Sequel Pro, TablePlus, Laravel Eloquent, SQLAlchemy, and JDBC all connect to Manticore without any special drivers.
+
+<Note>
+The MySQL interface supports a subset of SQL. For full HTTP API access and the latest features, use the official client libraries above.
+</Note>

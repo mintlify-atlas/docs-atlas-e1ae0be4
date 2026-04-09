@@ -1,122 +1,114 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "Manticore Search",
+  "theme": "sequoia",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#444444",
+    "light": "#d6e6b3",
+    "dark": "#444444"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/4da7a3d2-c525-4069-8ca3-b192fda50013.png",
+  "logo": {
+    "light": "https://media.brand.dev/ec89512a-7852-414a-bc95-bb533fac429d.svg",
+    "dark": "https://media.brand.dev/ec89512a-7852-414a-bc95-bb533fac429d.svg"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/manticoresoftware/manticoresearch"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/manticoresoftware/manticoresearch"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "quick-start",
+              "installation"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Tables & Data",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "tables/overview",
+              "tables/data-types",
+              "tables/nlp-tokenization",
+              "data/insert-update-delete",
+              "data/external-sources"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Searching",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "searching/full-text-search",
+              "searching/filters-and-sorting",
+              "searching/vector-search",
+              "searching/faceted-geo-search",
+              "searching/advanced-features"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Configuration & Operations",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "operations/server-configuration",
+              "operations/replication-ha",
+              "operations/backup-restore",
+              "operations/security",
+              "operations/logging"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "pages": [
+              "integrations/overview",
+              "integrations/logstash-beats",
+              "integrations/kafka",
+              "integrations/grafana-kibana"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "HTTP JSON API",
             "pages": [
-              "api-reference/introduction"
+              "api/overview",
+              "api/search",
+              "api/index",
+              "api/utils"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "SQL Reference",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "sql/select",
+              "sql/insert-replace",
+              "sql/create-alter-drop",
+              "sql/show-commands"
+            ]
+          },
+          {
+            "group": "Client SDKs",
+            "pages": [
+              "clients/overview",
+              "clients/php",
+              "clients/python",
+              "clients/javascript-typescript"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

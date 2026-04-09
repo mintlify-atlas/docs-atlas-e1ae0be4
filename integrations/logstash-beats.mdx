@@ -1,0 +1,511 @@
+---
+title: "Logstash & Beats"
+description: "Ingest logs and events into Manticore Search using Logstash, Filebeat, Fluent Bit, or Vector.dev via the Elasticsearch-compatible HTTP API."
+---
+
+Manticore exposes an Elasticsearch-compatible HTTP API on port `9308`, which lets you point any tool that can write to Elasticsearch directly at Manticore instead.
+
+<Note>
+All integrations on this page require [Manticore Buddy](https://manticoresearch.com/docs/installation) to be running alongside `searchd`. If data is not arriving, verify that Buddy is installed and healthy.
+</Note>
+
+## Common requirements
+
+Before configuring any of these tools, make sure:
+
+- Manticore Search is running with its HTTP listener enabled (default: `localhost:9308`)
+- Manticore Buddy is installed
+- **Index Lifecycle Management (ILM) and template management are disabled** — Manticore does not support these Elasticsearch features, and they must be explicitly turned off in every Logstash or Filebeat config
+
+## Log ingestion pipeline example
+
+A typical pipeline looks like this:
+
+```
+Log file / application
+        ↓
+  Logstash / Filebeat / Fluent Bit / Vector.dev
+        ↓  (Elasticsearch-compatible bulk API)
+  Manticore Search :9308
+        ↓
+  Searchable table (auto-created on first insert)
+```
+
+Manticore automatically creates the destination table when the first batch arrives, inferring column types from the incoming JSON fields.
+
+---
+
+<Tabs>
+  <Tab title="Logstash">
+
+## Logstash
+
+[Logstash](https://www.elastic.co/logstash) is a server-side data processing pipeline that ingests data from multiple sources, transforms it, and forwards it. Manticore supports Logstash versions **7.6–9.3** via the standard `elasticsearch` output plugin.
+
+<Warning>
+Manticore does not support Logstash's **Log Template Management** or **Index Lifecycle Management (ILM)** features. Both must be explicitly disabled in your configuration.
+</Warning>
+
+### Example log
+
+The examples below index `/var/log/dpkg.log`, Debian's package manager log:
+
+```
+2023-05-31 10:42:55 status triggers-awaited ca-certificates-java:all 20190405ubuntu1.1
+2023-05-31 10:42:55 trigproc libc-bin:amd64 2.31-0ubuntu9.9 <none>
+2023-05-31 10:42:55 status installed libc-bin:amd64 2.31-0ubuntu9.9
+```
+
+### Configuration by version
+
+<Tabs>
+  <Tab title="Logstash 7.17">
+
+```
+input {
+  file {
+    path => ["/var/log/dpkg.log"]
+    start_position => "beginning"
+    sincedb_path => "/dev/null"
+    mode => "read"
+    exit_after_read => "true"
+    file_completed_action => "log"
+    file_completed_log_path => "/dev/null"
+  }
+}
+
+output {
+  elasticsearch {
+    index => "dpkg_log"
+    hosts => ["http://localhost:9308"]
+  }
+}
+```
+
+Run with:
+
+```bash
+logstash -f logstash.conf
+```
+
+  </Tab>
+  <Tab title="Logstash 8.0–9.1">
+
+Starting from version 8.0, ILM and template management are **enabled by default** and must be explicitly disabled:
+
+```
+input {
+  file {
+    path => ["/var/log/dpkg.log"]
+    start_position => "beginning"
+    sincedb_path => "/dev/null"
+    mode => "read"
+    exit_after_read => "true"
+    file_completed_action => "log"
+    file_completed_log_path => "/dev/null"
+  }
+}
+
+output {
+  elasticsearch {
+    index => "dpkg_log"
+    hosts => ["http://localhost:9308"]
+    ilm_enabled => false
+    manage_template => false
+  }
+}
+```
+
+For versions 9.0 and 9.1, Logstash requires running as a superuser. Set the environment variable before starting:
+
+```bash
+export ALLOW_SUPERUSER=1
+logstash -f logstash.conf
+```
+
+  </Tab>
+  <Tab title="Logstash 9.2+">
+
+From version 9.2, configure the superuser setting via a file instead of an environment variable:
+
+```
+input {
+  file {
+    path => ["/var/log/dpkg.log"]
+    start_position => "beginning"
+    sincedb_path => "/dev/null"
+    mode => "read"
+    exit_after_read => "true"
+    file_completed_action => "log"
+    file_completed_log_path => "/dev/null"
+  }
+}
+
+output {
+  elasticsearch {
+    index => "dpkg_log"
+    hosts => ["http://localhost:9308"]
+    ilm_enabled => false
+    manage_template => false
+  }
+}
+```
+
+Create `/etc/logstash/logstash.yml`:
+
+```yaml
+allow_superuser: true
+```
+
+Run with:
+
+```bash
+logstash --path.settings=/etc/logstash -f logstash.conf
+```
+
+  </Tab>
+</Tabs>
+
+### Result
+
+After running Logstash, Manticore creates the `dpkg_log` table automatically:
+
+```sql
+mysql> DESCRIBE dpkg_log;
++------------------+--------+---------------------+
+| Field            | Type   | Properties          |
++------------------+--------+---------------------+
+| id               | bigint |                     |
+| message          | text   | indexed stored      |
+| @version         | text   | indexed stored      |
+| @timestamp       | text   | indexed stored      |
+| path             | text   | indexed stored      |
+| host             | text   | indexed stored      |
++------------------+--------+---------------------+
+
+mysql> SELECT * FROM dpkg_log LIMIT 1\G
+*************************** 1. row ***************************
+id: 7280000849080746110
+host: logstash-db848f65f-lnlf9
+message: 2023-04-12 02:03:21 status unpacked libc-bin:amd64 2.31-0ubuntu9
+path: /var/log/dpkg.log
+@timestamp: 2023-06-16T09:23:57.405Z
+@version: 1
+```
+
+  </Tab>
+  <Tab title="Filebeat">
+
+## Filebeat
+
+[Filebeat](https://www.elastic.co/beats/filebeat) is a lightweight log shipper. Manticore supports Filebeat versions **7.17–9.3** via the `output.elasticsearch` output.
+
+### Configuration by version
+
+<Tabs>
+  <Tab title="Filebeat 7.17–8.0">
+
+<Warning>
+Filebeat versions 7.17.0, 8.0.0, and 8.1.0 have a known compatibility issue with glibc 2.35+ (Ubuntu 22.04+) that causes a fatal crash. Add the `seccomp` block shown below to work around it. See [issue #30576](https://github.com/elastic/beats/issues/30576).
+</Warning>
+
+```yaml
+filebeat.inputs:
+- type: log
+  enabled: true
+  paths:
+    - /var/log/dpkg.log
+  close_eof: true
+  scan_frequency: 1s
+
+output.elasticsearch:
+  hosts: ["http://localhost:9308"]
+  index: "dpkg_log"
+  compression_level: 0
+  allow_older_versions: true
+
+# Workaround for glibc 2.35+ (Ubuntu 22.04+)
+seccomp:
+  default_action: allow
+  syscalls:
+    - action: allow
+      names:
+        - rseq
+
+setup.ilm.enabled: false
+setup.template.enabled: false
+setup.template.name: "dpkg_log"
+setup.template.pattern: "dpkg_log"
+```
+
+  </Tab>
+  <Tab title="Filebeat 8.1–8.10">
+
+```yaml
+filebeat.inputs:
+- type: log
+  enabled: true
+  paths:
+    - /var/log/dpkg.log
+  close_eof: true
+  scan_frequency: 1s
+
+output.elasticsearch:
+  hosts: ["http://localhost:9308"]
+  index: "dpkg_log"
+  compression_level: 0
+  allow_older_versions: true
+
+setup.ilm.enabled: false
+setup.template.enabled: false
+setup.template.name: "dpkg_log"
+setup.template.pattern: "dpkg_log"
+```
+
+  </Tab>
+  <Tab title="Filebeat 8.11–8.19">
+
+From version 8.11, output compression is enabled by default. You must set `compression_level: 0` explicitly:
+
+```yaml
+filebeat.inputs:
+- type: log
+  enabled: true
+  paths:
+    - /var/log/dpkg.log
+  close_eof: true
+  scan_frequency: 1s
+
+output.elasticsearch:
+  hosts: ["http://localhost:9308"]
+  index: "dpkg_log"
+  compression_level: 0
+  allow_older_versions: true
+
+setup.ilm.enabled: false
+setup.template.enabled: false
+setup.template.name: "dpkg_log"
+setup.template.pattern: "dpkg_log"
+```
+
+  </Tab>
+  <Tab title="Filebeat 9.0+">
+
+Filebeat 9.0 replaces the `log` input type with `filestream` and changes the default file identification method to fingerprint (requires files ≥ 1024 bytes). Disable fingerprinting for reliable processing of smaller files.
+
+```yaml
+filebeat.inputs:
+- type: filestream
+  id: dpkg-log-input
+  enabled: true
+  paths:
+    - /var/log/dpkg.log
+  prospector.scanner.check_interval: 1s
+  prospector.scanner.fingerprint.enabled: false
+
+output.elasticsearch:
+  hosts: ["http://localhost:9308"]
+  index: "dpkg_log"
+  compression_level: 0
+  allow_older_versions: true
+
+setup.ilm.enabled: false
+setup.template.enabled: false
+setup.template.name: "dpkg_log"
+setup.template.pattern: "dpkg_log"
+```
+
+<Note>
+The `id` field is required for `filestream` inputs and must be unique within the config file.
+</Note>
+
+  </Tab>
+</Tabs>
+
+### Result
+
+```sql
+mysql> DESCRIBE dpkg_log;
++------------------+--------+--------------------+
+| Field            | Type   | Properties         |
++------------------+--------+--------------------+
+| id               | bigint |                    |
+| @timestamp       | text   | indexed stored     |
+| message          | text   | indexed stored     |
+| log              | json   |                    |
+| input            | json   |                    |
+| ecs              | json   |                    |
+| host             | json   |                    |
+| agent            | json   |                    |
++------------------+--------+--------------------+
+```
+
+  </Tab>
+  <Tab title="Fluent Bit">
+
+## Fluent Bit
+
+[Fluent Bit](https://fluentbit.io/) is a lightweight, cross-platform log processor. It ships a built-in `es` (Elasticsearch) output plugin that works directly with Manticore's HTTP API.
+
+### Setup
+
+<Steps>
+  <Step title="Create the configuration file">
+
+Create `fluent-bit.conf`:
+
+```ini
+[SERVICE]
+    flush        1
+    daemon       On
+    log_level    info
+
+[INPUT]
+    name tail
+    path /var/log/dpkg.log
+    inotify_watcher false
+    read_from_head true
+
+[OUTPUT]
+    name es
+    match *
+    host 127.0.0.1
+    port 9308
+    index dpkg_log
+```
+
+`daemon On` is convenient for Docker setups. Set it to `Off` to run in the foreground. `inotify_watcher false` avoids file notification limitations inside containers. The `index` value becomes the Manticore table name, created automatically on first insert.
+
+  </Step>
+  <Step title="Run Fluent Bit">
+
+Bare metal:
+
+```bash
+fluent-bit -c fluent-bit.conf
+```
+
+Docker (mounting log file read-only):
+
+```bash
+docker run --rm \
+  -v /var/log/dpkg.log:/var/log/dpkg.log:ro \
+  -v $(pwd)/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro \
+  fluent/fluent-bit:latest -c /fluent-bit/etc/fluent-bit.conf
+```
+
+  </Step>
+</Steps>
+
+### Result
+
+```sql
+mysql> DESCRIBE dpkg_log;
++-------------+--------+----------------+
+| Field       | Type   | Properties     |
++-------------+--------+----------------+
+| id          | bigint |                |
+| @timestamp  | text   | indexed stored |
+| log         | text   | indexed stored |
++-------------+--------+----------------+
+
+mysql> SELECT * FROM dpkg_log LIMIT 1\G
+*************************** 1. row ***************************
+id: 7856533729353662465
+@timestamp: 2023-08-04T15:09:21.191Z
+log: 2023-06-05 14:03:04 startup archives install
+```
+
+  </Tab>
+  <Tab title="Vector.dev">
+
+## Vector.dev
+
+[Vector by Datadog](https://vector.dev/) is an open-source observability data pipeline that can collect, transform, and route logs or metrics. It ships an `elasticsearch` sink that targets Manticore's HTTP API.
+
+### Setup
+
+<Steps>
+  <Step title="Create the configuration file">
+
+Create `vector.toml`:
+
+```toml
+[sources.test_file]
+type = "file"
+include = [ "/var/log/dpkg.log" ]
+
+[transforms.modify_test_file]
+type = "remap"
+inputs = [ "test_file" ]
+source = """
+.vec_timestamp = del(.timestamp)"""
+
+[sinks.manticore]
+type = "elasticsearch"
+inputs = [ "modify_test_file" ]
+endpoints = ["http://127.0.0.1:9308"]
+bulk.index = "dpkg_log"
+```
+
+<Note>
+The `remap` transform renames Vector's default `timestamp` field to `vec_timestamp`. The field name `timestamp` is reserved in Manticore and cannot be used as a column name.
+</Note>
+
+  </Step>
+  <Step title="Run Vector">
+
+Bare metal:
+
+```bash
+vector --config vector.toml
+```
+
+Docker:
+
+```bash
+docker run --rm \
+  -v /var/log/dpkg.log:/var/log/dpkg.log:ro \
+  -v $(pwd)/vector.toml:/etc/vector/vector.toml:ro \
+  timberio/vector:latest --config /etc/vector/vector.toml
+```
+
+  </Step>
+</Steps>
+
+### Result
+
+```sql
+mysql> DESCRIBE dpkg_log;
++-----------------+---------+--------------------+
+| Field           | Type    | Properties         |
++-----------------+---------+--------------------+
+| id              | bigint  |                    |
+| file            | text    | indexed stored     |
+| host            | text    | indexed stored     |
+| message         | text    | indexed stored     |
+| source_type     | text    | indexed stored     |
+| vec_timestamp   | text    | indexed stored     |
++-----------------+---------+--------------------+
+
+mysql> SELECT * FROM dpkg_log LIMIT 1\G
+*************************** 1. row ***************************
+id: 7856533729353672195
+file: /var/log/dpkg.log
+host: logstash-787f68f6f-nhdd2
+message: 2023-06-05 14:03:04 startup archives install
+source_type: file
+vec_timestamp: 2023-08-04T15:32:50.203091741Z
+```
+
+  </Tab>
+</Tabs>
+
+## Comparison
+
+| Tool | Versions | Protocol | Best for |
+|---|---|---|---|
+| Logstash | 7.6–9.3 | ES HTTP | Complex transformations, filter plugins |
+| Filebeat | 7.17–9.3 | ES HTTP | Lightweight log tailing |
+| Fluent Bit | Any | ES HTTP | Low-resource environments, containers |
+| Vector.dev | Any | ES HTTP (sink) | High-throughput pipelines, Datadog users |

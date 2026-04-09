@@ -1,0 +1,363 @@
+---
+title: "Logging"
+description: "Configure Manticore Search logging: query log formats, slow query thresholds, server log settings, log rotation, per-query stats with SHOW META, and telemetry."
+---
+
+Manticore Search produces several types of logs. Understanding and configuring these logs helps you monitor performance, diagnose issues, and analyze query patterns.
+
+---
+
+## Server log
+
+The server log records all daemon runtime events: startup, shutdown, errors, warnings, and significant operational events.
+
+### Configuration
+
+```ini
+searchd {
+    log = /var/log/manticore/searchd.log
+}
+```
+
+| Value | Behavior |
+|-------|----------|
+| `/path/to/searchd.log` | Write events to a file (default: `searchd.log` in the working directory) |
+| `syslog` | Send events to the system syslog daemon |
+| `/dev/stdout` | Write to stdout (useful in Docker/Kubernetes) |
+
+On Linux, the default log location for package installations is `/var/log/manticore/searchd.log`.
+
+### Docker logging
+
+The official Manticore Docker image sends the server log to `/dev/stdout` by default:
+
+```bash
+docker logs manticore
+```
+
+To also redirect the query log to stdout, set the environment variable:
+
+```bash
+docker run -e QUERY_LOG_TO_STDOUT=true manticoresearch/manticore
+```
+
+The log folder inside the container is `/var/log/manticore` and can be mounted to the host for external processing.
+
+---
+
+## Query log
+
+The query log records all executed search queries (`SELECT` and full-text searches). Write operations (`INSERT`, `REPLACE`, `UPDATE`) are not logged.
+
+### Enabling the query log
+
+```ini
+searchd {
+    query_log        = /var/log/manticore/query.log
+    query_log_format = sphinxql   # default; use 'plain' for legacy format
+}
+```
+
+To send queries to syslog instead of a file (only supported with `plain` format):
+
+```ini
+searchd {
+    query_log = syslog
+    query_log_format = plain
+}
+```
+
+### Log formats
+
+<AccordionGroup>
+
+<Accordion title="sphinxql format (default)">
+
+Logs queries as valid SQL statements. Supports HTTP/JSON queries (logged as JSON comments). Includes errors, warnings, and per-agent timing data.
+
+**Sample entries:**
+
+```sql
+/* Sun Apr 28 12:38:02.808 2024 conn 2 (127.0.0.1:53228) real 0.000 wall 0.000 found 0 */ SELECT * FROM test WHERE MATCH('test') OPTION ranker=proximity;
+/* Sun Apr 28 12:38:05.585 2024 conn 2 (127.0.0.1:53228) real 0.001 wall 0.001 found 0 */ SELECT * FROM test WHERE MATCH('test') GROUP BY channel_id OPTION ranker=proximity;
+/* Sun Apr 28 15:40:57 2024 conn 4 (127.0.0.1:53256) real 0.000 wall 0.000 found 0 */  /*{ "index":"test","query":{"match":{"*":"test"}},"_source":["f"],"limit":30 } */
+```
+
+**Entry format:**
+`/* timestamp conn connection_id (client_ip) real R wall W found N */ SQL_STATEMENT;`
+
+| Field | Description |
+|-------|-------------|
+| `real` | End-to-end elapsed time (seconds) |
+| `wall` | Internal wall-clock time (seconds); used by `query_log_min_msec` |
+| `found` | Number of matches returned |
+
+Advantages:
+- Full statement data is logged
+- Errors and warnings are included
+- Log entries are valid SQL that can be replayed directly
+- Additional performance counters are included as comments
+
+</Accordion>
+
+<Accordion title="plain format">
+
+Logs only full-text queries in a compact text format. Non-full-text parts (attribute filters, sorting, grouping) are not included. JSON queries are logged as single-line entries. Queries processed through Manticore Buddy are not logged in this format.
+
+**Log line format:**
+
+```
+[query-date] real-time wall-time [match-mode/filter-count/sort-mode total-matches (offset,limit) @groupby-attr] [table-name] {perf-stats} query
+```
+
+**Sample entries:**
+
+```ini
+[Fri Jun 29 21:17:58 2021] 0.004 sec [all/0/rel 35254 (0,20)] [lj] [ios=6 kb=111.1 ms=0.5] test
+[Sun Apr 28 15:09:38.712 2024] 0.000 sec 0.000 sec [ext2/0/ext 0 (0,20)] [test] test
+```
+
+**Performance stats** (available with `--iostats` / `--cpustats` flags):
+
+| Field | Description |
+|-------|-------------|
+| `ios` | Number of file I/O operations |
+| `kb` | Kilobytes read from table files |
+| `ms` | Milliseconds spent on I/O |
+| `cpums` | Milliseconds spent on CPU processing |
+
+</Accordion>
+
+</AccordionGroup>
+
+### Switching the format at runtime
+
+```sql
+SET GLOBAL query_log_format = plain;
+SET GLOBAL query_log_format = sphinxql;
+```
+
+---
+
+## Slow query log
+
+Log only queries that exceed a time threshold to focus on performance bottlenecks.
+
+```ini
+searchd {
+    query_log         = /var/log/manticore/query.log
+    query_log_min_msec = 1000   # log queries taking > 1 second
+}
+```
+
+Time suffixes are supported:
+
+```ini
+query_log_min_msec = 500     # 500 milliseconds
+query_log_min_msec = 1s      # 1 second
+query_log_min_msec = 2000    # 2000 milliseconds
+```
+
+The `query_log_min_msec` threshold compares against the `wall` time (internal wall-clock time), not the `real` (end-to-end) time.
+
+---
+
+## Log file permissions
+
+By default, log files are created with `600` permissions (readable only by the daemon user and root). To allow other users (such as monitoring agents) to read the logs:
+
+```ini
+searchd {
+    query_log      = /var/log/manticore/query.log
+    query_log_mode = 644
+}
+```
+
+---
+
+## Log rotation
+
+### Using USR1 signal
+
+Manticore reopens its log files when it receives the `USR1` signal. This is the standard mechanism used by logrotate:
+
+```bash
+kill -USR1 $(cat /run/manticore/searchd.pid)
+```
+
+### Using FLUSH LOGS
+
+The `FLUSH LOGS` SQL command performs the same action as the `USR1` signal — it causes the daemon to reopen `searchd.log` and `query_log` files without blocking:
+
+```sql
+FLUSH LOGS;
+```
+
+### logrotate configuration
+
+The official DEB/RPM packages install a logrotate config for all files in `/var/log/manticore/`. A minimal custom logrotate config looks like:
+
+```ini
+/var/log/manticore/*.log {
+    weekly
+    rotate 10
+    copytruncate
+    delaycompress
+    compress
+    notifempty
+    missingok
+}
+```
+
+---
+
+## Binary logging
+
+Binary logs (binlogs) record transactions for crash recovery of RT tables. They are stored in `<data_dir>/binlog/` in RT mode.
+
+### Configuration
+
+```ini
+searchd {
+    binlog_path      = /var/lib/manticore/binlog   # empty string disables binlog
+    binlog_flush     = 2                            # 0=per second, 1=per tx, 2=write per tx/sync per second
+    binlog_max_log_size = 256M                      # rotate binlog after this size
+    rt_flush_period  = 3600                         # flush RAM chunk every hour
+}
+```
+
+<Warning>
+Setting `binlog_path` to an empty value disables binary logging entirely. This improves write performance but puts RT table data at risk in the event of an unclean shutdown.
+</Warning>
+
+Binary logging can also be disabled per table:
+
+```sql
+ALTER TABLE products binlog = '0';   -- disable
+ALTER TABLE products binlog = '1';   -- re-enable
+```
+
+---
+
+## Per-query stats with SHOW META
+
+`SHOW META` returns detailed statistics about the most recently executed query in the current session.
+
+```sql
+SELECT id, story_author FROM hn_small WHERE MATCH('one|two|three') LIMIT 5;
+SHOW META;
+```
+
+Sample output:
+
+```sql
++----------------+---------------------------------------+
+| Variable_name  | Value                                 |
++----------------+---------------------------------------+
+| total          | 5                                     |
+| total_found    | 2308                                  |
+| total_relation | eq                                    |
+| time           | 0.001                                 |
+| keyword[0]     | one                                   |
+| docs[0]        | 224387                                |
+| hits[0]        | 310327                                |
+| keyword[1]     | three                                 |
+| docs[1]        | 18181                                 |
+| hits[1]        | 21102                                 |
+| keyword[2]     | two                                   |
+| docs[2]        | 63251                                 |
+| hits[2]        | 75961                                 |
+| index          | comment_ranking:SecondaryIndex (100%) |
++----------------+---------------------------------------+
+```
+
+### Key fields
+
+| Field | Description |
+|-------|-------------|
+| `total` | Matches retrieved and sent to the client |
+| `total_found` | Estimated total matches in the table |
+| `total_relation` | `eq` = exact count; `gte` = lower bound |
+| `time` | Query duration in seconds |
+| `keyword[N]` | The N-th keyword from the query |
+| `docs[N]` | Documents containing the N-th keyword |
+| `hits[N]` | Total occurrences of the N-th keyword |
+| `index` | Secondary indexes used and their coverage (%) |
+
+### Combining with a query in one statement
+
+To avoid race conditions in connection pools, run `SHOW META` in the same statement as the query:
+
+```sql
+SELECT * FROM products WHERE MATCH('laptop') LIMIT 10; SHOW META;
+```
+
+### Filtering output
+
+```sql
+SHOW META LIKE 'total%';
+```
+
+### I/O and CPU stats
+
+Enable detailed stats by starting `searchd` with flags or setting globally:
+
+```bash
+searchd --iostats --cpustats
+```
+
+```sql
+SET GLOBAL iostats  = 1;
+SET GLOBAL cpustats = 1;
+```
+
+After enabling, `SHOW META` includes:
+
+| Field | Description |
+|-------|-------------|
+| `cpu_time` | CPU time in milliseconds |
+| `io_read_time` | Time spent on read I/O |
+| `io_read_ops` | Number of read operations |
+| `io_read_kbytes` | Kilobytes read |
+| `io_write_time` | Time spent on write I/O |
+
+### SHOW META after CALL PQ
+
+After a percolate query, `SHOW META` returns different fields:
+
+```sql
+CALL PQ('pq_table', '{"title":"breaking news"}');
+SHOW META;
+```
+
+```sql
++-----------------------+-----------+
+| Variable name         | Value     |
++-----------------------+-----------+
+| total                 | 0.000 sec |
+| queries_matched       | 3         |
+| queries_failed        | 0         |
+| document_matched      | 1         |
+| total_queries_stored  | 12        |
+| term_only_queries     | 10        |
+| fast_rejected_queries | 5         |
++-----------------------+-----------+
+```
+
+---
+
+## Telemetry
+
+Manticore Search collects anonymous usage metrics to help improve the product. No query data or document content is collected.
+
+To opt out globally, set the environment variable before starting the server:
+
+```bash
+TELEMETRY=0 searchd --config /etc/manticoresearch/manticore.conf
+```
+
+Or pass the flag when using `manticore-backup`:
+
+```bash
+manticore-backup --backup-dir=/mnt/backup --disable-telemetry
+```

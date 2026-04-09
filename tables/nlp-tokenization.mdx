@@ -1,0 +1,456 @@
+---
+title: "NLP & Tokenization"
+description: "Configure how Manticore Search tokenizes and processes text: character sets, morphology (stemming and lemmatization), stop words, exceptions, word forms, and CJK segmentation."
+---
+
+When Manticore indexes text, it does not store it verbatim. Instead, it **tokenizes** the text into a stream of keywords, applies linguistic processing, and builds an inverted index for fast full-text searches. The same pipeline runs at query time, so a search for "running" can match documents containing "run" or "runs" when stemming is active.
+
+Tokenization operates at two levels:
+
+1. **Character level** — which characters are valid keyword characters and how they map to other characters (e.g., case folding).
+2. **Word level** — morphology (stemming, lemmatization), stop words, synonyms, and word forms.
+
+<Note>
+  Manticore has a **maximum token length of 42 characters**. Longer words are truncated at both index and query time.
+</Note>
+
+---
+
+## Character-Level Tokenization
+
+### `charset_table`
+
+`charset_table` controls which characters are valid keyword characters and how they fold to other characters. Any character not listed is treated as a **word separator** (split point).
+
+The default charset is `non_cont`, which covers most languages with non-continuous scripts (essentially everything except Chinese, Japanese, Korean, and Thai).
+
+```sql
+-- Use English characters only
+CREATE TABLE products (title text, price float)
+    charset_table = '0..9, english, _';
+
+-- English and Russian
+CREATE TABLE forum (title text)
+    charset_table = '0..9, A..Z->a..z, _, a..z,
+                     U+410..U+42F->U+430..U+44F, U+430..U+44F, U+401->U+451, U+451';
+
+-- Add German umlauts on top of the default
+CREATE TABLE articles (title text)
+    charset_table = 'non_cont, U+00E4, U+00C4->U+00E4, U+00F6, U+00D6->U+00F6, U+00FC, U+00DC->U+00FC';
+```
+
+**Mapping syntax:**
+- `A->a` — declare `A` as valid, fold to `a`
+- `A..Z->a..z` — range mapping (fold uppercase to lowercase)
+- `a` — declare `a` as valid, map to itself
+- `a..z` — range, map each to itself
+
+**Built-in aliases:** `non_cont` (non-CJK), `cont` (CJK), `english`, `russian`, `chinese`, `cjk`, `japanese`, `korean`, `thai`
+
+### `blend_chars`
+
+Blended characters are indexed as **both separators and valid characters**, producing multiple token variants. For example, if `&` is blended, `AT&T` is indexed as `at&t`, `at`, and `t`.
+
+```sql
+CREATE TABLE products (title text, price float)
+    blend_chars = '+, &, U+23, @->_';
+```
+
+### `ignore_chars`
+
+Characters to completely strip during tokenization (not treated as separators, just removed). Useful for soft hyphens (`U+00AD`).
+
+```sql
+CREATE TABLE products (title text, price float)
+    ignore_chars = 'U+AD';
+```
+
+### `min_word_len`
+
+Minimum word length (in characters) to index. Words shorter than this threshold are silently skipped.
+
+```sql
+CREATE TABLE products (title text, price float)
+    min_word_len = '4';
+```
+
+---
+
+## Morphology
+
+Morphology preprocessors normalize word forms so that queries match related words. For example, with an English stemmer, searching for "running" also matches "ran" and "runs".
+
+### `morphology`
+
+Specify one or more morphology processors, separated by commas. They are applied in order; processing stops when any processor modifies the word.
+
+```sql
+CREATE TABLE products (title text, price float)
+    morphology = 'stem_en';
+
+-- Multiple morphologies
+CREATE TABLE products (title text, price float)
+    morphology = 'stem_en, libstemmer_sv';
+```
+
+<AccordionGroup>
+  <Accordion title="Stemmers (Porter algorithm)">
+    | Value | Language |
+    |---|---|
+    | `stem_en` | English (Porter stemmer) |
+    | `stem_ru` | Russian (Porter stemmer) |
+    | `stem_enru` | English + Russian |
+    | `stem_cz` | Czech |
+    | `stem_ar` | Arabic |
+
+    The built-in English and Russian stemmers are faster than libstemmer equivalents but may produce slightly different results.
+  </Accordion>
+  <Accordion title="Lemmatizers (dictionary-based)">
+    Lemmatizers reduce words to their canonical dictionary form (lemma). They require `.pak` dictionary files installed via the `manticore-language-packs` package.
+
+    | Value | Language | Notes |
+    |---|---|---|
+    | `lemmatize_en` | English | picks one root form |
+    | `lemmatize_ru` | Russian | picks one root form |
+    | `lemmatize_de` | German | picks one root form |
+    | `lemmatize_uk` | Ukrainian | picks one root form |
+    | `lemmatize_en_all` | English | indexes all possible root forms |
+    | `lemmatize_ru_all` | Russian | indexes all possible root forms |
+    | `lemmatize_de_all` | German | indexes all possible root forms |
+
+    ```sql
+    CREATE TABLE articles (title text)
+        morphology = 'lemmatize_en';
+    ```
+  </Accordion>
+  <Accordion title="Libstemmer (Snowball — 15+ languages)">
+    Manticore bundles libstemmer with support for over 15 languages. Use the `libstemmer_XX` prefix where `XX` is the language code:
+
+    ```sql
+    CREATE TABLE products (title text, price float)
+        morphology = 'libstemmer_fr';  -- French
+    ```
+
+    Common codes: `de` (German), `fr` (French), `es` (Spanish), `it` (Italian), `pt` (Portuguese), `nl` (Dutch), `sv` (Swedish), `fi` (Finnish), `da` (Danish), `no` (Norwegian), `hu` (Hungarian), `ro` (Romanian), `tr` (Turkish).
+  </Accordion>
+  <Accordion title="Phonetic algorithms">
+    Replace keywords with phonetic codes. Useful for matching words that sound similar.
+
+    | Value | Algorithm |
+    |---|---|
+    | `soundex` | SoundEx (MySQL-compatible) |
+    | `metaphone` | Double Metaphone (primary code only) |
+  </Accordion>
+</AccordionGroup>
+
+### `morphology_skip_fields`
+
+Apply morphology to all fields except the listed ones:
+
+```sql
+CREATE TABLE products (title text, name text, price float)
+    morphology = 'stem_en'
+    morphology_skip_fields = 'name';
+```
+
+### `min_stemming_len`
+
+Suppress stemming for words shorter than this length. Useful to prevent short abbreviations (like `GPS`) from being incorrectly stemmed:
+
+```sql
+CREATE TABLE products (title text, price float)
+    morphology = 'stem_en'
+    min_stemming_len = '4';
+```
+
+### `index_exact_words`
+
+Index the original (unstemmed) keyword alongside its stemmed form. Enables use of the exact-form operator `=` in queries:
+
+```sql
+CREATE TABLE products (title text, price float)
+    morphology = 'stem_en'
+    index_exact_words = '1';
+```
+
+---
+
+## Stop Words
+
+Stop words are filtered out during both indexing and searching. Removing high-frequency, low-value words (like "the", "and") reduces index size and improves search speed.
+
+### `stopwords` — file-based
+
+```sql
+CREATE TABLE products (title text, price float)
+    stopwords = '/usr/local/manticore/data/stopwords.txt';
+
+-- Multiple files
+CREATE TABLE products (title text, price float)
+    stopwords = '/path/to/stopwords.txt /path/to/stopwords-ru.txt';
+```
+
+**Built-in stop word lists** (50 languages available by alias):
+
+```sql
+-- English
+CREATE TABLE products (title text) stopwords = 'en';
+
+-- Multiple languages
+CREATE TABLE products (title text) stopwords = 'en, it, ru';
+```
+
+Available language codes include: `en`, `de`, `fr`, `es`, `it`, `ru`, `ar`, `zh`, `ja`, `ko`, `pt`, `nl`, `sv`, `pl`, `tr`, and many more.
+
+### `stopwords_list` — inline (RT mode only)
+
+Specify stop words directly in `CREATE TABLE`, separated by semicolons:
+
+```sql
+CREATE TABLE products (title text, price float)
+    stopwords_list = 'a; an; the; and; or; is; are';
+```
+
+### `stopword_step`
+
+Controls whether stop words affect **word positions** in phrase matching:
+
+- `1` (default) — stop words count as a position (gaps in phrase matching are preserved)
+- `0` — stop words do not advance the position counter
+
+```sql
+CREATE TABLE products (title text)
+    stopwords = 'en'
+    stopword_step = '1';
+```
+
+### `stopwords_unstemmed`
+
+By default, stop words are applied **after** stemming. This means a stemming side-effect could accidentally stop words you intended to keep (e.g., "Andes" steams to "and"). Set to `1` to apply stop words to the original (pre-stemming) form:
+
+```sql
+CREATE TABLE products (title text)
+    stopwords = 'en'
+    stopwords_unstemmed = '1';
+```
+
+---
+
+## Exceptions and Synonyms
+
+Exceptions map one or more token sequences to a single keyword. They are processed **before** charset_table rules, so they can capture characters normally treated as separators.
+
+### `exceptions` — file-based
+
+```sql
+CREATE TABLE products (title text, price float)
+    exceptions = '/usr/local/manticore/data/exceptions.txt';
+```
+
+Exception file format (`source-form => destination-form`):
+
+```
+at & t => at&t
+AT&T => AT&T
+C++ => cplusplus
+MS Windows => ms windows
+```
+
+<Note>
+  Exceptions are **case-sensitive**. The destination form is treated as a single keyword (spaces are part of the token).
+</Note>
+
+### `exceptions_list` — inline (RT mode only)
+
+```sql
+CREATE TABLE products (title text, price float)
+    exceptions_list = 'at & t => at&t; MS Windows => ms windows; C++ => cplusplus';
+```
+
+---
+
+## Word Forms
+
+Word forms normalize multiple surface forms to a canonical form **before** morphology is applied. Stemming is skipped for words found in the word forms dictionary.
+
+### `wordforms` — file-based
+
+```sql
+CREATE TABLE products (title text, price float)
+    wordforms = '/var/lib/manticore/wordforms.txt';
+
+-- Multiple files (globs supported)
+CREATE TABLE products (title text, price float)
+    wordforms = '/var/lib/manticore/wordforms.txt'
+    wordforms = '/var/lib/manticore/dict*.txt';
+```
+
+Word forms file format:
+
+```
+walks > walk
+walked > walk
+walking > walk
+
+# Map multiple source words to one destination
+core 2 duo > c2d
+
+# Post-morphology form (tilde prefix)
+~run > walk
+```
+
+Large word form dictionaries (millions of entries) are handled efficiently. Memory usage equals approximately the file size.
+
+### `wordforms_list` — inline (RT mode only)
+
+```sql
+CREATE TABLE products (title text, price float)
+    wordforms_list = 'walks > walk; walked > walk; walking > walk';
+```
+
+---
+
+## N-gram Tokenization
+
+N-grams provide basic support for **continuous script languages** (Chinese, Japanese, Korean, Thai) without a dedicated segmenter. Each character is indexed as a separate 1-gram.
+
+```sql
+-- Mixed continuous and non-continuous scripts
+CREATE TABLE products (title text, price float)
+    charset_table = 'non_cont'
+    ngram_len = '1'
+    ngram_chars = 'cont';
+
+-- Custom CJK range
+CREATE TABLE products (title text, price float)
+    ngram_chars = 'U+3000..U+2FA1F'
+    ngram_len = '1';
+```
+
+<Note>
+  For better Chinese segmentation accuracy, prefer `morphology = 'icu_chinese'` or `morphology = 'jieba_chinese'` over n-grams. N-grams are a simpler fallback when you cannot install language packs.
+</Note>
+
+---
+
+## Chinese / CJK Segmentation
+
+### ICU-based segmentation
+
+```sql
+CREATE TABLE chinese_docs (title text)
+    morphology = 'icu_chinese'
+    charset_table = 'cjk';
+```
+
+### Jieba-based segmentation
+
+Requires the `manticore-language-packs` package.
+
+```sql
+CREATE TABLE chinese_docs (title text)
+    morphology = 'jieba_chinese'
+    charset_table = 'cjk';
+```
+
+Jieba options:
+
+| Setting | Values | Default | Description |
+|---|---|---|---|
+| `jieba_hmm` | `0` or `1` | `1` | Enable HMM for unknown words |
+| `jieba_mode` | `accurate`, `full`, `search` | `accurate` | Segmentation mode |
+| `jieba_user_dict_path` | file path | — | Custom user dictionary |
+
+```sql
+CREATE TABLE docs (title text)
+    morphology = 'jieba_chinese'
+    jieba_mode = 'search'
+    jieba_hmm = '1'
+    charset_table = 'cjk';
+```
+
+---
+
+## Bigram Indexing
+
+Bigrams pre-index adjacent word pairs to accelerate phrase queries involving common words.
+
+```sql
+-- Index pairs where both words are "frequent"
+CREATE TABLE articles (title text, price float)
+    bigram_index = 'both_freq'
+    bigram_freq_words = 'the, a, you, i, in, of, to, is';
+```
+
+| Mode | Description |
+|---|---|
+| `none` (default) | No bigrams |
+| `all` | All adjacent pairs |
+| `first_freq` | Pairs where the first word is frequent |
+| `both_freq` | Pairs where both words are frequent |
+| `second_numeric` | Pairs where second token is all digits |
+| `second_has_digit` | Pairs where second token contains a digit |
+
+---
+
+## HTML Stripping
+
+If you index HTML content, strip tags to avoid indexing markup:
+
+```sql
+CREATE TABLE pages (title text, html_content text)
+    html_strip = '1';
+```
+
+Optionally index specific tag attributes or skip entire elements:
+
+```sql
+CREATE TABLE pages (title text, html_content text)
+    html_strip = '1'
+    html_index_attrs = 'img=alt,title; a=title'
+    html_remove_elements = 'style, script, nav';
+```
+
+---
+
+## Complete NLP Table Example
+
+```sql
+CREATE TABLE forum_posts (
+    title   text,
+    content text,
+    tags    string
+)
+morphology = 'stem_en'
+charset_table = 'non_cont'
+stopwords = 'en'
+min_word_len = '2'
+index_exact_words = '1'
+html_strip = '1';
+```
+
+### Config equivalent
+
+```ini
+table forum_posts {
+    type            = rt
+    path            = /var/lib/manticore/forum
+
+    rt_field        = title
+    rt_field        = content
+    stored_fields   = title, content
+    rt_attr_string  = tags
+
+    morphology      = stem_en
+    charset_table   = non_cont
+    stopwords       = en
+    min_word_len    = 2
+    index_exact_words = 1
+    html_strip      = 1
+}
+```
+
+## See Also
+
+- [Data Types](/tables/data-types) — field and attribute type reference
+- [Tables Overview](/tables/overview) — choose the right table type

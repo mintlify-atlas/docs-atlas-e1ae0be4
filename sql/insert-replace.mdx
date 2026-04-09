@@ -1,0 +1,361 @@
+---
+title: "INSERT & REPLACE"
+description: "Reference for INSERT INTO, REPLACE INTO, UPDATE SET, DELETE FROM, and TRUNCATE TABLE statements in Manticore Search."
+---
+
+## Overview
+
+Write operations in Manticore Search are supported only in **RT mode** for real-time (RT) and percolate (PQ) tables. Plain tables are read-only after indexing — use `ATTACH TABLE` or `REPLACE INTO ... SELECT` to copy data.
+
+| Statement | Description |
+|-----------|-------------|
+| `INSERT INTO` | Adds new documents; does not overwrite duplicates |
+| `REPLACE INTO` | Inserts or fully replaces a document by ID |
+| `UPDATE SET` | Partially updates attribute values in place |
+| `DELETE FROM` | Removes documents matching a condition |
+| `TRUNCATE TABLE` | Removes all documents from a table |
+
+---
+
+## INSERT INTO
+
+Adds one or more new documents. If a document with the same ID already exists, it is **not** overwritten — use `REPLACE` for that.
+
+### Syntax
+
+```sql
+INSERT INTO table_name [(column1, column2, ...)]
+VALUES (value1, value2, ...) [, (...) ...]
+```
+
+### Single row
+
+```sql
+INSERT INTO products (title, price) VALUES ('Crossbody Bag with Tassel', 19.85);
+```
+
+### Multiple rows (bulk insert)
+
+```sql
+INSERT INTO products (title, price) VALUES
+    ('Crossbody Bag with Tassel', 19.85),
+    ('microfiber sheet set', 19.99),
+    ('Pet Hair Remover Glove', 7.99);
+```
+
+### Without column list
+
+All columns must be provided in schema order (id first):
+
+```sql
+INSERT INTO products VALUES (0, 'Yellow bag', 4.95);
+```
+
+<Note>
+For very large batches, consider increasing `max_packet_size` in the server configuration. Each batch insert is a single atomic transaction.
+</Note>
+
+---
+
+## Auto-ID generation
+
+You can omit the `id` column or use `0` to trigger automatic ID generation. The generated ID is a unique 64-bit integer — it is **not** a simple auto-increment.
+
+```sql
+-- auto-ID via omitted id
+INSERT INTO products (title, price) VALUES ('Blue Bag', 12.50);
+
+-- auto-ID via id=0
+INSERT INTO products VALUES (0, 'Red Bag', 9.99);
+```
+
+After the insert, retrieve the last auto-generated IDs with:
+
+```sql
+SELECT LAST_INSERT_ID();
+```
+
+To pre-generate IDs without inserting:
+
+```sql
+CALL UUID_SHORT(3);
+-- returns 3 unique 64-bit IDs
+```
+
+---
+
+## Inserting multi-value attributes (MVA)
+
+Pass MVA values as a parenthesised comma-separated list in SQL, or as a JSON array:
+
+```sql
+INSERT INTO shoes (title, sizes) VALUES ('Nike Air', (40, 41, 42, 43));
+```
+
+---
+
+## Inserting JSON fields
+
+```sql
+-- SQL: JSON as an escaped string
+INSERT INTO products VALUES (1, 'shoes', '{"size": 41, "color": "red"}');
+
+-- or using the JSON HTTP interface
+```
+
+```json
+POST /insert
+{
+  "table": "products",
+  "id": 1,
+  "doc": {
+    "title": "shoes",
+    "meta": { "size": 41, "color": "red" }
+  }
+}
+```
+
+---
+
+## Auto schema
+
+If the target table does not exist, Manticore will attempt to create it automatically based on the inserted values (requires Manticore Buddy). All text values default to `text` type; values matching email patterns become `string`.
+
+```sql
+INSERT INTO t (i, f, t, j, b, m)
+VALUES (123, 1.2, 'text here', '{"a": 123}', 1099511627776, (1,2));
+```
+
+<Note>
+Auto schema does not support `float_vector` fields. Create the table explicitly if you need KNN vector search.
+</Note>
+
+---
+
+## REPLACE INTO
+
+`REPLACE` inserts a new document or, if a document with the same ID already exists, marks the old document as deleted and inserts the new one. The previous document is not immediately removed from disk; it is cleaned up during `OPTIMIZE TABLE`.
+
+### Full replace
+
+```sql
+REPLACE INTO products VALUES (1, 'document one', 10);
+```
+
+```sql
+REPLACE INTO products (id, title, tag) VALUES
+    (1, 'doc one', 10),
+    (2, 'doc two', 20);
+```
+
+### Partial replace (selected fields only)
+
+Only the specified fields are changed; all other fields retain their current values. Requires Manticore Buddy.
+
+```sql
+REPLACE INTO products
+SET description='HUAWEI Matebook 15', price=10
+WHERE id = 55;
+```
+
+### REPLACE ... SELECT
+
+Copy or transform rows from another table:
+
+```sql
+REPLACE INTO products (id, price)
+    SELECT id, price FROM products_src;
+
+REPLACE INTO products_archive
+    SELECT * FROM products WHERE created_at < 1700000000;
+```
+
+### Difference from INSERT
+
+| | INSERT | REPLACE |
+|-|--------|---------|
+| Duplicate ID | Ignored (document not written) | Old document is soft-deleted; new one is written |
+| Full-text fields | Written | Written |
+| Table type required | RT / PQ | RT / PQ |
+
+---
+
+## UPDATE SET
+
+`UPDATE` modifies attribute values of existing documents **in place**. Full-text fields and columnar attributes cannot be updated — use `REPLACE` for those.
+
+<Warning>
+Updating an attribute disables its secondary index. Use REPLACE if maintaining secondary index coverage is important.
+</Warning>
+
+### Syntax
+
+```sql
+UPDATE table SET col1 = val1 [, col2 = val2 ...]
+WHERE where_condition
+[OPTION opt_name = opt_value [, ...]]
+```
+
+### Single attribute
+
+```sql
+UPDATE products SET enabled = 0 WHERE id = 10;
+```
+
+### Multiple attributes
+
+```sql
+UPDATE products
+SET price = 100000000000,
+    coeff = 3465.23,
+    tags1 = (3, 6, 4),
+    tags2 = ()
+WHERE MATCH('phone') AND enabled = 1;
+```
+
+### Clear a multi-value attribute
+
+Assign an empty set `()` to remove all values:
+
+```sql
+UPDATE products SET tags1 = () WHERE id = 1;
+```
+
+### Partial JSON update
+
+Numeric values and arrays inside JSON attributes can be updated in place:
+
+```sql
+UPDATE products SET meta.tags[0] = 100 WHERE id = 1;
+```
+
+For non-numeric JSON changes, replace the entire JSON string:
+
+```sql
+UPDATE products SET data = '{"tags":["one","two","three"]}' WHERE id = 1;
+```
+
+### UPDATE options
+
+| Option | Description |
+|--------|-------------|
+| `ignore_nonexistent_columns=1` | Silently ignore unknown column names |
+| `strict=0` | In partial JSON updates, skip disallowed properties instead of failing |
+
+```sql
+UPDATE products SET unknown_col = 1 WHERE id = 1
+OPTION ignore_nonexistent_columns = 1;
+```
+
+### FLUSH ATTRIBUTES
+
+Force in-memory attribute updates to disk immediately:
+
+```sql
+FLUSH ATTRIBUTES;
+```
+
+---
+
+## DELETE FROM
+
+Removes documents matching a condition. Deletion is supported only for RT, PQ, and distributed tables composed of RT tables.
+
+<Note>
+Deleting by `id = N` or `id IN (...)` is fastest because it skips full-text evaluation.
+</Note>
+
+### Delete by ID
+
+```sql
+DELETE FROM products WHERE id = 1;
+
+DELETE FROM products WHERE id IN (1, 2, 3);
+```
+
+### Delete by condition
+
+```sql
+DELETE FROM products WHERE price < 5;
+
+DELETE FROM products WHERE MATCH('test document') AND mva1 > 206;
+```
+
+### Delete via cluster
+
+When using replication, prefix the table name with the cluster name:
+
+```sql
+DELETE FROM cluster1:products WHERE id = 100;
+```
+
+### Bulk deletion
+
+```json
+POST /bulk
+Content-Type: application/x-ndjson
+
+{ "delete": { "table": "test", "id": 1 } }
+{ "delete": { "table": "test", "query": { "equals": { "int_data": 20 } } } }
+```
+
+---
+
+## TRUNCATE TABLE
+
+Removes all documents from a table without deleting the table itself. This is much faster than `DELETE FROM` without a `WHERE` clause.
+
+```sql
+TRUNCATE TABLE products;
+
+-- optional: also reset the auto-ID counter
+TRUNCATE TABLE products WITH RECONFIGURE;
+```
+
+---
+
+## Transactions
+
+RT and PQ tables support explicit transactions:
+
+```sql
+BEGIN;
+INSERT INTO products (title, price) VALUES ('Item A', 10.00);
+INSERT INTO products (title, price) VALUES ('Item B', 20.00);
+COMMIT;
+
+-- rollback on error
+BEGIN;
+INSERT INTO products (title, price) VALUES ('Item C', 30.00);
+ROLLBACK;
+```
+
+---
+
+## Bulk operations via HTTP JSON
+
+The `/bulk` endpoint accepts newline-delimited JSON and supports `insert`, `replace`, `update`, and `delete` in a single call.
+
+```json
+POST /bulk
+Content-Type: application/x-ndjson
+
+{"insert": {"table": "products", "id": 1, "doc": {"title": "Bag", "price": 19.85}}}
+{"insert": {"table": "products", "id": 2, "doc": {"title": "Sheet set", "price": 19.99}}}
+```
+
+Mixed operations:
+
+```json
+POST /bulk
+Content-Type: application/x-ndjson
+
+{"insert":  {"table": "products", "id": 10, "doc": {"title": "New item", "price": 5}}}
+{"update":  {"table": "products", "id": 1, "doc": {"price": 25}}}
+{"delete":  {"table": "products", "id": 3}}
+{"replace": {"table": "products", "id": 2, "doc": {"title": "Updated item", "price": 22}}}
+```
+
+<Note>
+The `/bulk` endpoint does **not** support auto schema. Use `/_bulk` (Elasticsearch-compatible) or SQL for auto schema creation.
+</Note>

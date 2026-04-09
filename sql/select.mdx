@@ -1,0 +1,648 @@
+---
+title: "SELECT"
+description: "Complete reference for the Manticore Search SELECT statement, covering full-text MATCH(), WHERE filters, ORDER BY, GROUP BY, LIMIT, OPTION, and FACET clauses."
+---
+
+## Overview
+
+`SELECT` is the primary query statement in Manticore Search. It supports full-text matching, attribute filtering, sorting, grouping, pagination, and faceted search.
+
+```sql
+SELECT
+    select_expr [, select_expr] ...
+    [FROM tbl_name [, tbl_name ...]
+        [{INNER | LEFT} JOIN tbl2_name]
+        [WHERE where_condition]
+        [GROUP BY {col_name | expr}, ...]
+        [HAVING where_condition]
+        [ORDER BY {col_name | expr} [ASC | DESC], ...]
+    ]
+    [LIMIT {[offset,] row_count | row_count OFFSET offset}]
+    [OPTION option1[, option2] ...]
+    [FACET {expr_list} [BY {expr_list}] [DISTINCT {field_name}]
+           [ORDER BY {expr | FACET()} {ASC | DESC}]
+           [LIMIT [offset,] count]]
+```
+
+Full-text search is always performed first; attribute filters are applied to the resulting set.
+
+---
+
+## MATCH() — full-text query
+
+`MATCH('query')` performs a full-text search across all indexed text fields unless constrained by field operators. There can be at most one `MATCH()` in a `SELECT` clause.
+
+```sql
+SELECT * FROM products WHERE MATCH('wireless headphones');
+```
+
+### Full-text operators
+
+<AccordionGroup>
+  <Accordion title="AND (implicit)">
+    Keywords separated by spaces must all be present in the document.
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('hello world');
+    ```
+  </Accordion>
+
+  <Accordion title="OR operator |">
+    The `|` operator has higher precedence than AND.
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('cat | dog | mouse');
+    -- equivalent to: cat OR dog OR mouse
+    ```
+  </Accordion>
+
+  <Accordion title="NOT operator - or !">
+    Exclude documents containing a keyword. Standalone negation queries are disabled by default; enable with `OPTION not_terms_only_allowed=1`.
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('hello -world');
+    SELECT * FROM docs WHERE MATCH('hello !spam');
+    ```
+  </Accordion>
+
+  <Accordion title="Field search operator @field">
+    Restrict matching to a specific field or set of fields.
+
+    ```sql
+    -- single field
+    SELECT * FROM docs WHERE MATCH('@title hello @body world');
+
+    -- multiple fields
+    SELECT * FROM docs WHERE MATCH('@(title,body) quick brown fox');
+
+    -- all fields
+    SELECT * FROM docs WHERE MATCH('@* hello');
+
+    -- exclude a field
+    SELECT * FROM docs WHERE MATCH('@!title hello world');
+
+    -- field position limit (match only in first 50 words)
+    SELECT * FROM docs WHERE MATCH('@body[50] hello');
+    ```
+  </Accordion>
+
+  <Accordion title="Phrase search operator &quot;...&quot;">
+    Keywords must appear adjacent and in order.
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('"quick brown fox"');
+
+    -- with OR inside phrase (brackets required)
+    SELECT * FROM docs WHERE MATCH('"( quick | fast ) brown fox"');
+    ```
+  </Accordion>
+
+  <Accordion title="Proximity operator ~N">
+    All keywords must appear within a span of N words.
+
+    ```sql
+    -- cat, dog, mouse must be within a span of 8 words
+    SELECT * FROM docs WHERE MATCH('"cat dog mouse"~5');
+    ```
+  </Accordion>
+
+  <Accordion title="Quorum matching operator /N">
+    At least N of the listed keywords must be present.
+
+    ```sql
+    -- at least 3 of the 6 words must match
+    SELECT * FROM docs WHERE MATCH('"the world is a wonderful place"/3');
+
+    -- or as a fraction
+    SELECT * FROM docs WHERE MATCH('"the world is a wonderful place"/0.5');
+    ```
+  </Accordion>
+
+  <Accordion title="Strict order operator <<">
+    Keywords must appear in the specified order.
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('black << cat');
+    SELECT * FROM docs WHERE MATCH('(bag of words) << "exact phrase" << red|green|blue');
+    ```
+  </Accordion>
+
+  <Accordion title="NEAR and NOTNEAR operators">
+    `NEAR/N` — both terms must appear within N words of each other (any order).
+
+    `NOTNEAR/N` — left term must appear but the right term must be absent within N words.
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('hello NEAR/3 world NEAR/4 "my test"');
+    SELECT * FROM docs WHERE MATCH('Church NOTNEAR/3 street');
+    ```
+  </Accordion>
+
+  <Accordion title="Wildcard operators">
+    Requires `min_prefix_len` or `min_infix_len` configured on the table.
+
+    ```sql
+    -- trailing wildcard
+    SELECT * FROM docs WHERE MATCH('nation*');
+
+    -- infix wildcard
+    SELECT * FROM docs WHERE MATCH('*nation*');
+
+    -- single char wildcard
+    SELECT * FROM docs WHERE MATCH('t?st');
+
+    -- zero-or-one char wildcard
+    SELECT * FROM docs WHERE MATCH('tes%');
+    ```
+  </Accordion>
+
+  <Accordion title="Exact form modifier =">
+    Match only the exact form of a keyword (requires `index_exact_words=1`).
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('=running');
+    ```
+  </Accordion>
+
+  <Accordion title="REGEX operator">
+    ```sql
+    SELECT * FROM docs WHERE MATCH('REGEX(/t.?e/)');
+    ```
+  </Accordion>
+
+  <Accordion title="MAYBE operator">
+    Like OR, but does not return documents matching only the right side.
+
+    ```sql
+    SELECT * FROM docs WHERE MATCH('hello MAYBE world');
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Combining MATCH with attribute filters
+
+`MATCH()` can be combined with attribute conditions using `AND`. OR between full-text and attribute filters is not supported.
+
+```sql
+SELECT * FROM products
+WHERE MATCH('cats|birds')
+  AND title = 'some title'
+  AND id = 123;
+```
+
+---
+
+## WHERE — attribute filters
+
+The `WHERE` clause supports the following operators on attributes:
+
+| Operator | Description |
+|----------|-------------|
+| `=` | Equality |
+| `!=`, `<>` | Inequality |
+| `<`, `>`, `<=`, `>=` | Comparison |
+| `BETWEEN a AND b` | Inclusive range |
+| `IN (v1, v2, ...)` | Set membership |
+| `NOT IN (v1, v2, ...)` | Set exclusion |
+| `IS NULL` | Null check |
+| `AND`, `OR`, `NOT` | Boolean logic |
+
+### Comparison examples
+
+```sql
+-- equality
+SELECT * FROM products WHERE price = 500;
+
+-- range
+SELECT * FROM products WHERE price BETWEEN 100 AND 500;
+
+-- set membership
+SELECT * FROM products WHERE category_id IN (1, 3, 5);
+
+-- combined conditions
+SELECT * FROM products
+WHERE MATCH('laptop')
+  AND price >= 500
+  AND price <= 2000
+  AND in_stock = 1;
+```
+
+### Multi-value attribute (MVA) filtering
+
+```sql
+-- documents where sizes contains 42
+SELECT * FROM shoes WHERE 42 IN sizes;
+
+-- using IN on a list column
+SELECT * FROM products WHERE category_id IN (1, 2, 3);
+```
+
+### JSON attribute filtering
+
+```sql
+-- filter on a JSON node
+SELECT * FROM products WHERE meta.color = 'red';
+
+-- filter on a nested JSON value
+SELECT * FROM products WHERE meta.dimensions.width > 10;
+```
+
+### User variable filters
+
+```sql
+-- using a global user variable set with SET GLOBAL
+SELECT * FROM products WHERE category_id IN @mylist;
+```
+
+---
+
+## ORDER BY
+
+Results can be sorted by attributes, aliases, `weight()`, or `random()`. Up to 5 sort keys are allowed. Functions other than `weight()` and `random()` are not allowed directly — use an alias instead.
+
+```sql
+-- sort by attribute
+SELECT * FROM products ORDER BY price DESC;
+
+-- sort by relevance (default for full-text queries)
+SELECT * FROM products WHERE MATCH('laptop') ORDER BY weight() DESC;
+
+-- sort by expression alias
+SELECT *, a + b AS score FROM docs ORDER BY score DESC;
+
+-- sort by multiple columns
+SELECT * FROM products ORDER BY category_id ASC, price DESC;
+
+-- random order
+SELECT * FROM products ORDER BY random();
+```
+
+<Note>
+Full-text queries default to `ORDER BY weight() DESC` when no ORDER BY is specified. Non-full-text queries have no default sort order.
+</Note>
+
+### Available rankers
+
+When sorting by `weight()`, you can select a ranking algorithm via the `OPTION ranker=` clause:
+
+| Ranker | Description |
+|--------|-------------|
+| `proximity_bm25` | Default; combines phrase proximity and BM25 |
+| `bm25` | BM25 only (faster, lower quality for multi-keyword) |
+| `none` | No ranking; weight=1 for all matches |
+| `wordcount` | Ranks by keyword occurrence counts |
+| `proximity` | Raw phrase proximity value |
+| `matchany` | Emulates legacy `SPH_MATCH_ANY` |
+| `fieldmask` | 32-bit mask of matched fields |
+| `sph04` | Like `proximity_bm25` but boosts matches at field start/end |
+| `expr` | Custom expression using ranking factors |
+
+```sql
+SELECT * FROM docs WHERE MATCH('hello world') OPTION ranker=bm25;
+
+-- custom ranking expression
+SELECT * FROM docs WHERE MATCH('hello world')
+OPTION ranker=expr('sum(lcs*user_weight)*1000+bm25');
+```
+
+---
+
+## GROUP BY
+
+Group results by one or more fields or expressions.
+
+```sql
+-- basic grouping
+SELECT release_year FROM films GROUP BY release_year LIMIT 5;
+
+-- with aggregate function
+SELECT release_year, count(*) FROM films GROUP BY release_year LIMIT 5;
+
+-- sort groups
+SELECT release_year, count(*) FROM films
+GROUP BY release_year
+ORDER BY release_year ASC
+LIMIT 10;
+
+-- group by multiple fields
+SELECT category_id, release_year, count(*)
+FROM films
+GROUP BY category_id, release_year
+ORDER BY category_id ASC, release_year ASC;
+
+-- get N rows per group
+SELECT release_year, title FROM films
+GROUP 2 BY release_year
+ORDER BY release_year DESC
+LIMIT 6;
+```
+
+### WITHIN GROUP ORDER BY
+
+Sort rows within each group independently from how groups are sorted:
+
+```sql
+SELECT release_year, title, rental_rate FROM films
+GROUP BY release_year
+WITHIN GROUP ORDER BY rental_rate DESC
+ORDER BY release_year DESC
+LIMIT 5;
+```
+
+### HAVING
+
+Filter groups after aggregation:
+
+```sql
+SELECT release_year, avg(rental_rate) avg FROM films
+GROUP BY release_year
+HAVING avg > 3;
+
+-- using GROUPBY() function
+SELECT release_year, count(*) FROM films
+GROUP BY release_year
+HAVING GROUPBY() IN (2000, 2002);
+```
+
+### Aggregate functions
+
+| Function | Description |
+|----------|-------------|
+| `COUNT(*)` | Number of documents in the group |
+| `COUNT(DISTINCT field)` | Number of unique values of a field |
+| `SUM(field)` | Sum of values |
+| `AVG(field)` | Average value |
+| `MIN(field)` | Minimum value |
+| `MAX(field)` | Maximum value |
+| `GROUP_CONCAT(field)` | Comma-separated list of field values |
+
+```sql
+SELECT release_year year,
+       sum(rental_rate) sum,
+       min(rental_rate) min,
+       max(rental_rate) max,
+       avg(rental_rate) avg
+FROM films
+GROUP BY release_year
+ORDER BY year ASC
+LIMIT 5;
+```
+
+```sql
+SELECT major, count(*), count(distinct age), group_concat(age)
+FROM students
+GROUP BY major;
+```
+
+---
+
+## LIMIT and OFFSET
+
+Control the number and starting position of returned rows. The default result window is 1,000 documents; adjust with `OPTION max_matches`.
+
+<Tabs>
+  <Tab title="LIMIT with offset">
+    ```sql
+    -- return rows 21-30
+    SELECT * FROM products LIMIT 20, 10;
+    ```
+  </Tab>
+  <Tab title="LIMIT OFFSET">
+    ```sql
+    -- return rows 21-30
+    SELECT * FROM products LIMIT 10 OFFSET 20;
+    ```
+  </Tab>
+  <Tab title="Deep pagination">
+    ```sql
+    -- increase max_matches to paginate beyond 1000
+    SELECT * FROM products
+    LIMIT 990, 20
+    OPTION max_matches=1010;
+    ```
+  </Tab>
+</Tabs>
+
+### Scroll pagination
+
+For large result sets, scroll pagination is more efficient than offset-based pagination. It requires `id` to be in the `ORDER BY` clause.
+
+```sql
+-- 1. initial query
+SELECT weight(), id FROM test
+WHERE MATCH('hello')
+ORDER BY weight() DESC, id ASC
+LIMIT 2;
+
+-- 2. retrieve the scroll token
+SHOW SCROLL;
+
+-- 3. next page using the scroll token
+SELECT weight(), id FROM test
+WHERE MATCH('hello')
+LIMIT 2
+OPTION scroll='<base64_token_from_show_scroll>';
+```
+
+---
+
+## OPTION
+
+Fine-tune query behavior with the `OPTION` clause. Multiple options are comma-separated.
+
+```sql
+SELECT * FROM docs
+WHERE MATCH('@title hello @body world')
+OPTION ranker=bm25, max_matches=3000,
+       field_weights=(title=10, body=3), agent_query_timeout=10000;
+```
+
+### Key options
+
+<AccordionGroup>
+  <Accordion title="ranker">
+    Selects the ranking algorithm. See [ORDER BY](#order-by) for available rankers.
+
+    ```sql
+    OPTION ranker=proximity_bm25
+    ```
+  </Accordion>
+
+  <Accordion title="max_matches">
+    Maximum number of matches retained in RAM per table. Default is 1000. Increase for deep pagination.
+
+    ```sql
+    OPTION max_matches=5000
+    ```
+  </Accordion>
+
+  <Accordion title="cutoff">
+    Stop processing after finding N matching documents. Set to 0 to disable the limit.
+
+    ```sql
+    OPTION cutoff=500
+    ```
+
+    <Warning>
+      Do not use `cutoff` with aggregation queries; it produces inaccurate results.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="field_weights">
+    Per-field weights used in ranking.
+
+    ```sql
+    OPTION field_weights=(title=10, body=3)
+    ```
+  </Accordion>
+
+  <Accordion title="idf">
+    IDF computation flags. Can combine `normalized`/`plain` with `tfidf_normalized`/`tfidf_unnormalized`.
+
+    ```sql
+    OPTION idf='plain,tfidf_unnormalized'
+    ```
+  </Accordion>
+
+  <Accordion title="max_query_time">
+    Maximum query time in milliseconds. 0 means no limit.
+
+    ```sql
+    OPTION max_query_time=500
+    ```
+  </Accordion>
+
+  <Accordion title="boolean_simplify">
+    Simplifies boolean queries for speed. Enabled by default (`1`).
+
+    ```sql
+    OPTION boolean_simplify=1
+    ```
+  </Accordion>
+
+  <Accordion title="accurate_aggregation">
+    Forces single-threaded execution for accurate GROUP BY results on RT tables with pseudo-sharding.
+
+    ```sql
+    OPTION accurate_aggregation=1
+    ```
+  </Accordion>
+
+  <Accordion title="not_terms_only_allowed">
+    Allows queries consisting only of negation operators.
+
+    ```sql
+    SELECT * FROM t WHERE MATCH('-donald') OPTION not_terms_only_allowed=1;
+    ```
+  </Accordion>
+
+  <Accordion title="scroll">
+    Scroll token for cursor-based pagination.
+
+    ```sql
+    OPTION scroll='<base64_token>'
+    ```
+  </Accordion>
+
+  <Accordion title="expand_keywords">
+    Expands keywords with exact forms and/or wildcards.
+
+    ```sql
+    OPTION expand_keywords=1
+    ```
+  </Accordion>
+
+  <Accordion title="threads">
+    Limits the number of threads used for this query.
+
+    ```sql
+    OPTION threads=2
+    ```
+  </Accordion>
+
+  <Accordion title="low_priority">
+    Executes the query at lower priority.
+
+    ```sql
+    OPTION low_priority=1
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Query optimizer hints
+
+Override the cost-based optimizer's index selection:
+
+```sql
+-- force secondary index
+SELECT * FROM students WHERE age > 21 /*+ SecondaryIndex(age) */;
+
+-- force docid index
+SELECT * FROM products WHERE id = 123 /*+ DocidIndex(id) */;
+
+-- force columnar scan
+SELECT * FROM logs WHERE ts > 1700000000 /*+ ColumnarScan(ts) */;
+
+-- disable secondary index
+SELECT * FROM students WHERE age > 21 /*+ NO_SecondaryIndex(age) */;
+```
+
+<Note>
+When using a MySQL client, start with `mysql --comments` to preserve hint comments.
+</Note>
+
+---
+
+## FACET
+
+`FACET` appends faceted search results to a single `SELECT` statement. Multiple `FACET` clauses can be added; Manticore optimizes them into a single pass.
+
+```sql
+SELECT * FROM products
+FACET brand_id
+FACET price
+FACET categories;
+```
+
+```sql
+-- with ordering
+SELECT * FROM products
+WHERE MATCH('laptop')
+FACET brand_id ORDER BY count(*) DESC
+FACET price ORDER BY FACET() ASC
+LIMIT 10;
+```
+
+```sql
+-- with DISTINCT for deduplication
+SELECT * FROM products
+FACET brand_id DISTINCT user_id;
+```
+
+After a query with facets, `SHOW META LIKE 'multiplier'` shows how many queries were merged.
+
+---
+
+## Complete example
+
+```sql
+SELECT
+    id,
+    title,
+    price,
+    weight() AS relevance,
+    category_id
+FROM products
+WHERE MATCH('wireless keyboard')
+  AND price BETWEEN 20 AND 200
+  AND in_stock = 1
+ORDER BY weight() DESC, price ASC
+GROUP BY category_id
+HAVING count(*) > 2
+LIMIT 0, 20
+OPTION ranker=proximity_bm25,
+       field_weights=(title=10, description=3),
+       max_matches=1000
+FACET category_id ORDER BY count(*) DESC LIMIT 5
+FACET brand_id ORDER BY count(*) DESC LIMIT 5;
+```

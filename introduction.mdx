@@ -1,0 +1,83 @@
+---
+title: "Introduction"
+description: "Manticore Search is a high-performance, multi-storage database purpose-built for search and analytics, offering lightning-fast full-text search, real-time indexing, vector search, and columnar storage."
+---
+
+Manticore Search is a high-performance, multi-storage database purpose-built for search and analytics. It delivers lightning-fast full-text search, real-time indexing, and advanced capabilities like vector search and columnar storage for efficient data analysis. Designed to handle both small and large datasets, it provides seamless scalability and powerful insights for modern applications.
+
+Manticore Search is open-source and available on [GitHub](https://github.com/manticoresoftware/manticoresearch/). Created in 2017 as a continuation of [Sphinx Search](https://sphinxsearch.com/), the project took the best features of Sphinx, fixed hundreds of bugs, and rebuilt the engine from the ground up into a modern, lightweight database with exceptional full-text search capabilities.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Full-text search" icon="magnifying-glass">
+    Query autocomplete, fuzzy search, over 20 full-text operators, custom ranking, stemming, lemmatization, stopwords, synonyms, wordforms, advanced tokenization, Chinese segmentation, and text highlighting.
+  </Card>
+  <Card title="Vector search" icon="brain">
+    Store embeddings from your ML models alongside documents and run nearest-neighbor search. Enables similarity search, recommendations, semantic search, and relevance ranking based on NLP algorithms — including image, video, and sound.
+  </Card>
+  <Card title="SQL-first with HTTP JSON" icon="code">
+    Native SQL syntax with MySQL protocol support. Connects through any MySQL client in any programming language. Also provides an HTTP JSON interface similar to Elasticsearch for programmatic access.
+  </Card>
+  <Card title="Real-time inserts" icon="bolt">
+    Newly added or updated documents are immediately available for search. Supports isolated transactions for atomic changes and binary logging for safe writes.
+  </Card>
+  <Card title="Flexible storage" icon="database">
+    Row-wise storage for all dataset sizes. Columnar storage via Manticore Columnar Library for very large datasets with lower RAM consumption. Automatic secondary indexes powered by the Piecewise Geometric Model index.
+  </Card>
+  <Card title="Replication and load balancing" icon="server">
+    Distribute data across servers and data centers. Any node acts as both load balancer and data node. Virtually synchronous multi-master replication via the Galera library ensures data consistency and prevents data loss.
+  </Card>
+  <Card title="JOIN support" icon="link">
+    Execute JOIN queries via SQL and JSON to combine data from multiple tables in a single request.
+  </Card>
+  <Card title="Multithreading and cost-based optimizer" icon="cpu">
+    Smart query parallelization fully utilizes all CPU cores. The cost-based query optimizer evaluates execution plans using statistical data to determine the most efficient strategy for each query.
+  </Card>
+</CardGroup>
+
+### Additional capabilities
+
+- **Elasticsearch-compatible writes** — Use Logstash (version &lt; 7.13), Filebeat, and other Beats-family tools with Manticore directly.
+- **Schema management** — Create, update, and delete tables online via SQL commands or through a configuration file.
+- **Stream filtering** — Percolate tables let you store queries and filter incoming document streams rather than searching stored data.
+- **Data sync** — The `indexer` tool syncs data from MySQL, PostgreSQL, ODBC-compatible databases, XML, and CSV.
+- **Built-in backup** — The `manticore-backup` tool and the `BACKUP` SQL command simplify backup and restore. `mysqldump` is also supported for logical backups.
+- **Integration options** — Connect with Apache Superset, Grafana, Kibana, ProxySQL, HeidiSQL, DBForge, and the MySQL FEDERATED engine.
+
+## Performance
+
+Manticore Search is built in C++ for fast startup times and efficient memory utilization with low-level performance optimizations throughout. Independent benchmarks at [db-benchmarks.com](https://db-benchmarks.com/) show significant performance advantages over comparable systems:
+
+<Info>
+  Benchmark results vary by workload and dataset. See [db-benchmarks.com](https://db-benchmarks.com/) for full methodology and reproducible test configurations.
+</Info>
+
+| Comparison | Workload | Speedup |
+|---|---|---|
+| vs. MySQL | Full-text search | ~182x faster |
+| vs. Elasticsearch | Log analytics | ~29x faster |
+| vs. Elasticsearch | E-commerce search | ~5x faster |
+
+An empty Manticore instance uses around 40MB of RSS RAM.
+
+## Use cases
+
+- **Full-text search** — E-commerce product search with autocomplete and fuzzy matching; content-heavy websites with fast document retrieval.
+- **Data analytics** — Ingest from Beats/Logstash, Vector.dev, or Fluentbit; query terabytes with minimal latency; visualize with Kibana, Grafana, or Apache Superset.
+- **Faceted search** — Filter search results by categories such as price, brand, or date.
+- **Geo-spatial search** — Location-based queries for finding nearby places.
+- **Spell correction** — Automatically correct user typos in search queries.
+- **Autocomplete** — Real-time suggestions as users type.
+- **Data stream filtering** — Use percolate tables to process social media feeds, log streams, and other real-time data efficiently.
+
+## Requirements
+
+- **Architecture:** arm64 or x86_64
+- **OS:** Debian-based (Debian, Ubuntu, Mint), RHEL-based (RHEL, CentOS, AlmaLinux, Oracle Linux, Amazon Linux), Windows, or macOS
+- **Manticore Columnar Library** (for columnar storage and secondary indexes) requires a CPU with SSE &gt;= 4.2
+- **RAM/disk:** No specific requirements — an empty instance uses around 40MB of RSS RAM
+
+<Note>
+  Ready to get started? Follow the [Quick Start](/quick-start) guide to have Manticore running and searching data in minutes.
+</Note>

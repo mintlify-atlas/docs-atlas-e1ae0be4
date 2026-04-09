@@ -1,0 +1,406 @@
+---
+title: "Faceted Search & Geo Search"
+description: "Add faceted navigation with FACET and GROUP BY, and perform geo-spatial distance filtering and sorting with GEODIST() and polygon containment."
+---
+
+Manticore Search provides two complementary search capabilities for navigating large datasets: faceted search for aggregating results by categories or ranges, and geo search for filtering and sorting by geographic distance.
+
+## Faceted search
+
+Faceted search lets users narrow results by category, price range, brand, or any other attribute. Manticore reuses the result set from the original query for each facet calculation, keeping the additional overhead minimal.
+
+### FACET clause (SQL)
+
+Add `FACET` declarations at the end of a `SELECT` query. Each `FACET` returns a separate result set alongside the main results.
+
+```sql
+FACET {expr_list} [BY {expr_list}] [DISTINCT {field_name}]
+      [ORDER BY {expr | FACET()} {ASC | DESC}]
+      [LIMIT [offset,] count]
+```
+
+<Tabs>
+  <Tab title="Single facet">
+    ```sql
+    SELECT *, price AS aprice
+    FROM products
+    WHERE MATCH('laptop')
+    LIMIT 10
+    FACET price LIMIT 10;
+    ```
+  </Tab>
+  <Tab title="Multiple facets">
+    ```sql
+    SELECT *
+    FROM products
+    WHERE MATCH('laptop')
+    LIMIT 10
+    FACET price LIMIT 10
+    FACET brand_id LIMIT 5;
+    ```
+
+    This returns three result sets: the main results, the price facet, and the brand facet.
+
+    ```
+    -- Main results
+    +------+-------+----------+...
+    |    1 |   306 |        1 |...
+    |    2 |   400 |       10 |...
+
+    -- Price facet
+    +-------+----------+
+    | price | count(*) |
+    +-------+----------+
+    |   306 |        7 |
+    |   400 |       13 |
+
+    -- Brand facet
+    +----------+----------+
+    | brand_id | count(*) |
+    +----------+----------+
+    |        1 |     1013 |
+    |       10 |      998 |
+    ```
+  </Tab>
+</Tabs>
+
+### Facet by aggregation over another attribute
+
+Show brand names in the facet but aggregate by brand IDs:
+
+```sql
+SELECT * FROM products FACET brand_name BY brand_id;
+```
+
+```
++-------------+----------+
+| brand_name  | count(*) |
++-------------+----------+
+| Brand One   |     1013 |
+| Brand Ten   |      998 |
+| Brand Five  |     1007 |
+```
+
+### Facet over expressions
+
+Segment prices into ranges using `INTERVAL()`:
+
+```sql
+SELECT * FROM products
+FACET INTERVAL(price, 200, 400, 600, 800) AS price_range;
+```
+
+```
++-------------+----------+
+| price_range | count(*) |
++-------------+----------+
+|           0 |     1885 |  -- under 200
+|           1 |     2043 |  -- 200-400
+|           2 |     1999 |  -- 400-600
+|           3 |     1973 |  -- 600-800
+|           4 |     2100 |  -- over 800
+```
+
+### Faceting without duplicates
+
+Use `DISTINCT` to deduplicate bucket counts:
+
+```sql
+SELECT brand_name, property
+FROM products
+FACET brand_name DISTINCT property;
+```
+
+Returns an additional `count(distinct property)` column alongside `count(*)`.
+
+### JSON API aggregations
+
+Use the `aggs` node for faceted search via HTTP:
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": { "match": { "*": "laptop" } },
+  "limit": 10,
+  "aggs": {
+    "by_price": {
+      "terms": {
+        "field": "price",
+        "size": 10
+      }
+    },
+    "by_brand": {
+      "terms": {
+        "field": "brand_id",
+        "size": 5
+      }
+    }
+  }
+}
+```
+
+Response includes an `aggregations` node:
+
+```json
+{
+  "hits": { "total": 1000, "hits": [...] },
+  "aggregations": {
+    "by_price": {
+      "buckets": [
+        { "key": 999, "doc_count": 12 },
+        { "key": 998, "doc_count": 7 }
+      ]
+    },
+    "by_brand": {
+      "buckets": [
+        { "key": 10, "doc_count": 1019 },
+        { "key": 9, "doc_count": 954 }
+      ]
+    }
+  }
+}
+```
+
+Facet over expressions in JSON using the `expressions` node:
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": { "match_all": {} },
+  "expressions": {
+    "price_range": "INTERVAL(price, 200, 400, 600, 800)"
+  },
+  "aggs": {
+    "by_price_range": {
+      "terms": { "field": "price_range" }
+    }
+  }
+}
+```
+
+## Grouping with GROUP BY
+
+`GROUP BY` provides aggregations over search results. It is closely related to faceted search but integrated into the main result set.
+
+### Basic grouping
+
+```sql
+SELECT release_year, COUNT(*) FROM films
+GROUP BY release_year
+ORDER BY COUNT(*) DESC
+LIMIT 10;
+```
+
+### Aggregation functions
+
+| Function | Description |
+|----------|-------------|
+| `COUNT(*)` | Number of documents in the group |
+| `SUM(field)` | Sum of field values |
+| `AVG(field)` | Average field value |
+| `MIN(field)` | Minimum field value |
+| `MAX(field)` | Maximum field value |
+
+```sql
+SELECT release_year,
+       COUNT(*) AS cnt,
+       AVG(rating) AS avg_rating,
+       MAX(rating) AS top_rating
+FROM films
+GROUP BY release_year
+ORDER BY avg_rating DESC
+LIMIT 10;
+```
+
+### HAVING clause
+
+Filter groups after aggregation:
+
+```sql
+SELECT release_year, COUNT(*) AS cnt
+FROM films
+GROUP BY release_year
+HAVING cnt > 50
+ORDER BY cnt DESC;
+```
+
+### WITHIN GROUP ORDER BY
+
+Control how documents within a group are ordered before the group representative is selected:
+
+```sql
+SELECT author, title FROM articles
+GROUP BY author
+WITHIN GROUP ORDER BY published_at DESC;
+```
+
+### JSON grouping
+
+```json
+POST /search
+{
+  "table": "films",
+  "limit": 0,
+  "aggs": {
+    "by_year": {
+      "terms": {
+        "field": "release_year",
+        "size": 10
+      }
+    }
+  }
+}
+```
+
+## Geo search
+
+Manticore Search can filter and sort documents by geographic distance from a point. Documents must store coordinates as float attributes.
+
+### Store lat/lon coordinates
+
+```ini
+table locations {
+    type = rt
+    rt_field = name
+    rt_attr_float = lat
+    rt_attr_float = lon
+}
+```
+
+Coordinates can be stored in degrees or radians. Both values must use the same unit.
+
+<Info>
+Secondary indexes on latitude and longitude attributes can speed up geo searches when the cost-based optimizer decides to use them.
+</Info>
+
+### Distance calculation with GEODIST()
+
+The `GEODIST()` function calculates the distance between two geographic points.
+
+```sql
+GEODIST(anchor_lat, anchor_lon, doc_lat, doc_lon [, {options}])
+```
+
+Default: coordinates in radians, output in meters, adaptive algorithm.
+
+**Example with degrees and miles:**
+
+```sql
+SELECT name,
+       GEODIST(40.7644, -73.9997, lat, lon, {in=degrees, out=miles}) AS distance
+FROM locations
+WHERE MATCH('coffee shop')
+ORDER BY distance ASC;
+```
+
+**Filter to a radius:**
+
+```sql
+SELECT name,
+       GEODIST(40.7644, -73.9997, lat, lon, {in=degrees, out=km}) AS distance
+FROM locations
+WHERE MATCH('museum')
+  AND GEODIST(40.7644, -73.9997, lat, lon, {in=degrees, out=km}) < 5
+ORDER BY distance ASC;
+```
+
+<Tip>
+Create an alias for the GEODIST expression in `SELECT` and reference it in `WHERE` and `ORDER BY` to avoid computing it twice.
+</Tip>
+
+```sql
+SELECT *,
+       GEODIST(40.7644, -73.9997, lat, lon, {in=degrees, out=miles}) AS dist
+FROM locations
+WHERE dist < 10
+ORDER BY dist ASC;
+```
+
+### GEODIST() options
+
+| Option | Values | Default |
+|--------|--------|---------|
+| `in` | `degrees`, `radians` | `radians` |
+| `out` | `m`, `km`, `ft`, `mi` | `m` (meters) |
+| `method` | `adaptive`, `haversine` | `adaptive` |
+
+### JSON API geo distance filter
+
+```json
+POST /search
+{
+  "table": "locations",
+  "query": {
+    "geo_distance": {
+      "location_anchor": { "lat": 40.7644, "lon": -73.9997 },
+      "location_source": "lat,lon",
+      "distance_type": "adaptive",
+      "distance": "10 km"
+    }
+  }
+}
+```
+
+The `location_source` field accepts:
+- Object: `{"lat": "attr_lat", "lon": "attr_lon"}`
+- String: `"attr_lat, attr_lon"`
+- Array: `[attr_lon, attr_lat]`
+
+Supported distance units: `m`/`meters`, `km`/`kilometers`, `mi`/`miles`, `ft`/`feet`, `yd`/`yards`, `cm`/`centimeters`, `mm`/`millimeters`, `NM`/`nmi`/`nauticalmiles`.
+
+### Combine geo distance with other filters
+
+```json
+POST /search
+{
+  "table": "locations",
+  "query": {
+    "bool": {
+      "must": [
+        { "match": { "*": "coffee" } },
+        { "equals": { "is_open": 1 } },
+        {
+          "geo_distance": {
+            "distance_type": "adaptive",
+            "location_anchor": { "lat": 51.509, "lon": -0.118 },
+            "location_source": "lat,lon",
+            "distance": "2 km"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### Polygon search
+
+Test whether a location falls within a defined polygon area.
+
+**For areas with sides shorter than 500km** — use `POLY2D()` (flat space):
+
+```sql
+SELECT *,
+       CONTAINS(
+         POLY2D(40.76, -74.00, 42.21, -74.00, 42.21, -76.12, 40.76, -76.12),
+         lat, lon
+       ) AS inside
+FROM locations
+WHERE inside = 1;
+```
+
+**For larger areas** — use `GEOPOLY2D()` (accounts for Earth's curvature):
+
+```sql
+SELECT *,
+       CONTAINS(
+         GEOPOLY2D(40.76439, -73.9997, 42.21211, -73.999, 42.21211, -76.123, 40.76439, -76.123),
+         lat, lon
+       ) AS inside
+FROM locations
+WHERE MATCH('restaurant') AND inside = 1;
+```
+
+`CONTAINS()` returns `1` if the point is inside the polygon, `0` otherwise.

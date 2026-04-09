@@ -1,0 +1,410 @@
+---
+title: "Data Types"
+description: "All Manticore Search data types: text fields, string attributes, integers, floats, booleans, timestamps, JSON, multi-value attributes, and float vectors. Includes row-wise vs columnar storage."
+---
+
+Manticore data types fall into two categories:
+
+- **Full-text fields** (`text`) — indexed with NLP processing; searchable via `MATCH()` but not sortable or groupable.
+- **Attributes** — stored values used for filtering, sorting, and grouping. Not full-text indexed by default.
+
+### Field Name Rules
+
+Field names must start with a letter, may contain letters, digits, hyphens, and underscores, and are case-insensitive. Examples: `title`, `product_id`, `user_name_2`.
+
+---
+
+## Document ID
+
+Every table has an implicit `id` column — a **64-bit unsigned integer** that must be unique per document. It is always present even if you do not declare it.
+
+```sql
+-- ID is automatically available, no declaration needed
+CREATE TABLE products (title text, price float);
+
+-- Or declare it explicitly
+CREATE TABLE products (id bigint, title text, price float);
+```
+
+<Note>
+  Document IDs **cannot be updated**. In the SQL interface, IDs larger than 2⁶³-1 appear as negative numbers. Use `UINT64(id)` to view the actual unsigned value. The HTTP/JSON interface always returns the original unsigned value.
+</Note>
+
+---
+
+## Text (Full-Text Field)
+
+The `text` data type creates a full-text field. Text is tokenized, processed through morphology pipelines, and stored in an inverted index for fast keyword search.
+
+By default, `text` means `stored + indexed` — the original content is available for retrieval and highlighting.
+
+```sql
+-- Stored and indexed (default)
+CREATE TABLE articles (title text, body text);
+
+-- Indexed only (saves disk, no retrieval/highlighting)
+CREATE TABLE articles (title text indexed);
+```
+
+**Properties you can combine:**
+- `indexed` — build a full-text inverted index (enables `MATCH()`)
+- `stored` — store in document storage (enables retrieval and highlighting)
+- `attribute` — also store as a string attribute (enables sort/group)
+
+<Info>
+  Up to **256 full-text fields** are supported per table. Fields can be targeted individually in queries: `MATCH('@title keyword')`.
+</Info>
+
+### Config equivalent
+
+```ini
+table articles {
+    type          = rt
+    path          = articles
+    rt_field      = title        -- indexed, not stored by default
+    stored_fields = title        -- add this to store as well
+}
+```
+
+---
+
+## String
+
+The `string` attribute stores raw string values. Unlike `text`, strings are **not** full-text indexed — they are stored as-is and available for equality filtering (`WHERE key = 'value'`), `REGEX()`, sorting, and grouping.
+
+```sql
+CREATE TABLE products (title text, sku string, category string);
+```
+
+To make a string both filterable/sortable **and** full-text searchable, combine both properties:
+
+```sql
+CREATE TABLE products (title string attribute indexed);
+```
+
+<Note>
+  Avoid storing very large text in string attributes. Use `text stored` for large content you only need to retrieve, and `string` for metadata like tags, SKUs, and category names.
+</Note>
+
+### Config equivalent
+
+```ini
+rt_attr_string = sku
+rt_attr_string = category
+```
+
+---
+
+## Integer (`int` / `uint`)
+
+A 32-bit **unsigned** integer (range 0 – 4,294,967,295). Use it for IDs, counts, category codes, and other non-negative whole numbers.
+
+```sql
+CREATE TABLE products (title text, category_id int, stock_count int);
+```
+
+### Bit-packed integers
+
+To save RAM, you can declare integers with a smaller bit width. A 3-bit integer stores values 0–7:
+
+```sql
+CREATE TABLE products (title text, rating bit(3), status bit(2));
+```
+
+<Note>
+  Bit-packed integers are stored in 32-bit chunks. Group them at the end of attribute definitions to avoid wasting space.
+</Note>
+
+### Config equivalent
+
+```ini
+rt_attr_uint = category_id
+rt_attr_uint = rating:3       -- 3-bit packed integer
+```
+
+---
+
+## Big Integer (`bigint`)
+
+A 64-bit **signed** integer (range -2⁶³ to 2⁶³-1). Use it for large numeric values such as Unix timestamps in milliseconds, large external IDs, or financial figures.
+
+```sql
+CREATE TABLE events (title text, external_id bigint, amount bigint);
+```
+
+### Config equivalent
+
+```ini
+rt_attr_bigint = external_id
+```
+
+---
+
+## Float
+
+A 32-bit IEEE 754 single-precision floating-point number. Use for prices, coordinates, scores, and other real-valued attributes.
+
+```sql
+CREATE TABLE products (title text, price float, rating float);
+```
+
+<Warning>
+  Comparing floats for exact equality is unreliable due to rounding. Use a tolerance range instead:
+
+  ```sql
+  SELECT * FROM products WHERE abs(price - 9.99) <= 0.0001;
+  ```
+</Warning>
+
+Float values are displayed with enough precision to round-trip accurately. For example, `19.45` may display as `19.450001` to reflect the actual stored IEEE 754 representation.
+
+### Config equivalent
+
+```ini
+rt_attr_float = price
+```
+
+---
+
+## Boolean (`bool`)
+
+A boolean attribute — equivalent to a 1-bit integer. Stores `true`/`false` (or 1/0).
+
+```sql
+CREATE TABLE products (title text, price float, in_stock bool);
+```
+
+### Config equivalent
+
+```ini
+rt_attr_bool = in_stock
+```
+
+---
+
+## Timestamp
+
+A Unix timestamp stored as a 32-bit integer. Unlike a plain `int`, the `timestamp` type enables time/date functions such as `NOW()`, `DATE_FORMAT()`, `TIMEDIFF()`, etc.
+
+```sql
+CREATE TABLE posts (title text, published timestamp, updated timestamp);
+```
+
+String values are automatically converted to timestamps in real-time tables using formats like `%Y-%m-%dT%H:%M:%S`, `%Y-%m-%d`, etc.
+
+<Note>
+  Auto-conversion of string timestamps is **not** supported in plain tables. You must supply numeric Unix timestamps from your source query.
+</Note>
+
+### Config equivalent
+
+```ini
+rt_attr_timestamp = published
+```
+
+---
+
+## JSON
+
+The `json` type stores arbitrary JSON objects or arrays. It is ideal for schema-less or semi-structured data.
+
+```sql
+CREATE TABLE products (title text, meta json);
+```
+
+JSON fields support filtering, expressions, and special functions like `ANY()`, `ALL()`, `INDEXOF()`, and `REGEX()`.
+
+```sql
+-- Filter on a nested JSON property
+SELECT * FROM products WHERE meta.color = 'red';
+
+-- Use JSON in expressions
+SELECT indexof(x > 2 FOR x IN meta.sizes) FROM products;
+```
+
+<Note>
+  JSON attributes are **not** supported in columnar storage. They must use row-wise storage.
+</Note>
+
+### Config equivalent
+
+```ini
+rt_attr_json = meta
+```
+
+---
+
+## Multi-Value Integer (MVA / `multi`)
+
+Multi-value attributes store a **sorted set of 32-bit unsigned integers** per document. Use them for tags, category IDs, product codes, and other one-to-many relationships.
+
+```sql
+CREATE TABLE products (title text, tag_ids multi);
+-- or equivalently:
+CREATE TABLE products (title text, tag_ids mva);
+```
+
+Inserting MVA values:
+
+```sql
+INSERT INTO products (title, tag_ids) VALUES ('widget', (3, 7, 42));
+```
+
+Filtering with `ANY()` / `ALL()`:
+
+```sql
+SELECT * FROM products WHERE ANY(tag_ids) = 7;
+SELECT * FROM products WHERE ALL(tag_ids) IN (3, 7);
+```
+
+<Note>
+  MVA values are stored as a **sorted set** — insertion order is not preserved, and duplicates are removed.
+</Note>
+
+### Config equivalent
+
+```ini
+rt_attr_multi = tag_ids
+```
+
+---
+
+## Multi-Value Big Integer (`multi64` / `mva64`)
+
+Same as MVA but stores 64-bit signed integers. Use it when your multi-value data exceeds the 32-bit unsigned range.
+
+```sql
+CREATE TABLE products (title text, external_ids multi64);
+```
+
+### Config equivalent
+
+```ini
+rt_attr_multi_64 = external_ids
+```
+
+---
+
+## Float Vector (`float_vector`)
+
+Float vector attributes store variable-length lists of 32-bit floats, primarily for machine learning embeddings and similarity search.
+
+When combined with KNN settings, a `float_vector` enables **k-nearest neighbor vector search**:
+
+```sql
+CREATE TABLE documents (
+    title TEXT,
+    embedding_vector FLOAT_VECTOR
+        KNN_TYPE='hnsw'
+        KNN_DIMS='384'
+        HNSW_SIMILARITY='cosine'
+);
+```
+
+With auto-embeddings (Manticore generates vectors from text fields):
+
+```sql
+CREATE TABLE documents (
+    title TEXT,
+    body TEXT,
+    embedding_vector FLOAT_VECTOR
+        KNN_TYPE='hnsw'
+        HNSW_SIMILARITY='l2'
+        MODEL_NAME='sentence-transformers/all-MiniLM-L6-v2'
+        FROM='title,body'
+);
+```
+
+<Note>
+  `float_vector` with KNN is only supported in real-time tables. See the KNN search documentation for full configuration details.
+</Note>
+
+---
+
+## Row-Wise vs. Columnar Storage
+
+Manticore supports two storage backends for attributes:
+
+<AccordionGroup>
+  <Accordion title="Row-wise storage (default)">
+    - All attributes of one document are stored together in a single row
+    - Data is stored **uncompressed**
+    - Very low random-access latency (one memory multiplication to locate a row)
+    - Attributes must fit in RAM for best performance
+    - Default for all tables unless you opt in to columnar
+
+    Best for: tables where all attributes fit comfortably in RAM.
+  </Accordion>
+  <Accordion title="Columnar storage (Manticore Columnar Library)">
+    - Each attribute is stored in its own independent column
+    - Data is stored in **compressed blocks of 65,536 entries**
+    - Much lower memory footprint; blocks can be read from disk on demand
+    - Allows tables larger than available RAM
+    - Blocks with uniform values use "const" encoding (only 1 value stored for the whole block)
+    - Searching can skip blocks entirely when the query value is out of range
+
+    Best for: very large datasets that don't fit in RAM, or analytical workloads on specific columns.
+  </Accordion>
+</AccordionGroup>
+
+### Switching Storage Engines
+
+**Make all attributes columnar (opt specific ones back to row-wise):**
+
+```sql
+CREATE TABLE products (
+    title text,
+    category_id int,
+    price float engine='rowwise'   -- keep price row-wise
+) engine='columnar';
+```
+
+**Make only specific attributes columnar:**
+
+```sql
+CREATE TABLE products (
+    title text,
+    category_id int,
+    price float engine='columnar'  -- only price is columnar
+);
+```
+
+**In plain mode config:**
+
+```ini
+table products {
+    columnar_attrs = category_id, tags  -- list specific columnar attributes
+}
+```
+
+### Columnar `fast_fetch` property
+
+By default, columnar storage also maintains a row-wise docstore copy for fast `SELECT *` queries. Disable it to save disk space if you rarely need all columns:
+
+```sql
+CREATE TABLE t (a int, b int fast_fetch='0') engine='columnar';
+```
+
+---
+
+## Quick Reference
+
+| SQL type | Config directive | Size | Notes |
+|---|---|---|---|
+| `text` | `rt_field` | variable | Full-text indexed + stored |
+| `string` | `rt_attr_string` | variable | Attribute only, no FTS |
+| `int` / `uint` | `rt_attr_uint` | 4 bytes | 32-bit unsigned |
+| `bigint` | `rt_attr_bigint` | 8 bytes | 64-bit signed |
+| `float` | `rt_attr_float` | 4 bytes | IEEE 754 single |
+| `bool` | `rt_attr_bool` | 1 bit | Stored as 32-bit chunk |
+| `timestamp` | `rt_attr_timestamp` | 4 bytes | Unix time, date functions |
+| `json` | `rt_attr_json` | variable | Row-wise only |
+| `multi` / `mva` | `rt_attr_multi` | variable | Sorted set of uint32 |
+| `multi64` / `mva64` | `rt_attr_multi_64` | variable | Sorted set of int64 |
+| `float_vector` | `rt_attr_float_vector` | variable | ML embeddings, KNN search |
+
+## See Also
+
+- [Tables Overview](/tables/overview) — choose the right table type
+- [NLP & Tokenization](/tables/nlp-tokenization) — configure text analysis
+- [Insert, Update & Delete](/data/insert-update-delete) — write data to your tables

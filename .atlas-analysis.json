@@ -1,0 +1,130 @@
+{
+  "projectType": "data-platform",
+  "projectName": "Manticore Search",
+  "projectDescription": "An open-source, high-performance search database built in C++ that offers SQL-first full-text search, vector search, columnar storage, and real-time indexing as a fast alternative to Elasticsearch.",
+  "theme": "sequoia",
+  "primaryColor": "#444444",
+  "lightColor": "#d6e6b3",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quick-start",
+              "installation"
+            ]
+          },
+          {
+            "group": "Tables & Data",
+            "pages": [
+              "tables/overview",
+              "tables/data-types",
+              "tables/nlp-tokenization",
+              "data/insert-update-delete",
+              "data/external-sources"
+            ]
+          },
+          {
+            "group": "Searching",
+            "pages": [
+              "searching/full-text-search",
+              "searching/filters-and-sorting",
+              "searching/vector-search",
+              "searching/faceted-geo-search",
+              "searching/advanced-features"
+            ]
+          },
+          {
+            "group": "Configuration & Operations",
+            "pages": [
+              "operations/server-configuration",
+              "operations/replication-ha",
+              "operations/backup-restore",
+              "operations/security",
+              "operations/logging"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "pages": [
+              "integrations/overview",
+              "integrations/logstash-beats",
+              "integrations/kafka",
+              "integrations/grafana-kibana"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "HTTP JSON API",
+            "pages": [
+              "api/overview",
+              "api/search",
+              "api/index",
+              "api/utils"
+            ]
+          },
+          {
+            "group": "SQL Reference",
+            "pages": [
+              "sql/select",
+              "sql/insert-replace",
+              "sql/create-alter-drop",
+              "sql/show-commands"
+            ]
+          },
+          {
+            "group": "Client SDKs",
+            "pages": [
+              "clients/overview",
+              "clients/php",
+              "clients/python",
+              "clients/javascript-typescript"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Lightning-fast full-text search with BM25 ranking, 20+ operators, and custom ranking",
+    "Vector search (KNN) for similarity, semantic, and hybrid search queries",
+    "SQL-first with MySQL protocol compatibility and HTTP JSON API",
+    "Columnar storage via Manticore Columnar Library for large datasets",
+    "Real-time inserts with immediate document availability",
+    "Built-in replication using Galera library for multi-master high availability",
+    "Percolate tables for stream filtering of real-time data",
+    "NLP features: stemming, lemmatization, stopwords, synonyms, Chinese segmentation",
+    "Data sync from MySQL, PostgreSQL, XML, CSV, Kafka, and ODBC sources",
+    "Secondary indexes with PGM-index and cost-based query optimizer"
+  ],
+  "publicApiSurface": [
+    "POST /search — Full-text and vector search",
+    "POST /insert — Insert documents into a table",
+    "POST /replace — Replace documents in a table",
+    "POST /update — Update documents in a table",
+    "POST /delete — Delete documents from a table",
+    "POST /bulk — Bulk insert/replace/delete operations",
+    "POST /cli — Execute SQL commands via HTTP",
+    "GET /search — Search with query parameters",
+    "SELECT ... FROM table WHERE MATCH('query') — SQL full-text search",
+    "CREATE TABLE name (field type, ...) — DDL table creation",
+    "INSERT INTO table (fields) VALUES (...) — SQL insert",
+    "UPDATE table SET field=value WHERE ... — SQL update",
+    "DELETE FROM table WHERE ... — SQL delete",
+    "CALL SUGGEST('word', 'table') — Spell correction",
+    "CALL QSUGGEST('query', 'table') — Query suggestions",
+    "CALL PQ('table', docs) — Percolate query matching",
+    "BACKUP TABLE ... TO ... — Table backup",
+    "CREATE CLUSTER / JOIN CLUSTER — Replication management",
+    "SHOW STATUS / SHOW TABLES / SHOW VARIABLES — Server info"
+  ]
+}

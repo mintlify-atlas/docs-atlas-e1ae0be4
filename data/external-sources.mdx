@@ -1,0 +1,501 @@
+---
+title: "Data from External Sources"
+description: "Load data into Manticore Search from MySQL, PostgreSQL, XML, CSV/TSV files, and ODBC sources using the indexer tool. Covers source configuration, indexer commands, and table rotation."
+---
+
+For large, primarily static datasets, Manticore's **`indexer`** tool fetches data from external sources and builds a [plain table](/tables/overview#plain-table) in a single batch operation. This is much faster than inserting rows one by one into a real-time table.
+
+The typical workflow is:
+
+<Steps>
+  <Step title="Define a source">
+    Configure the connection and query in `manticore.conf`.
+  </Step>
+  <Step title="Define a plain table">
+    Reference the source and specify a file path.
+  </Step>
+  <Step title="Run indexer">
+    Execute `indexer` to fetch data and build the table files.
+  </Step>
+  <Step title="Rotate into searchd">
+    Use `--rotate` so `searchd` loads the new table without downtime.
+  </Step>
+</Steps>
+
+---
+
+## The `indexer` Tool
+
+`indexer` is a command-line utility included with Manticore Search. It reads the `manticore.conf` configuration, connects to your data sources, and writes plain table files.
+
+### Basic usage
+
+```bash
+# Build a specific table
+sudo -u manticore indexer my_table
+
+# Build multiple tables
+sudo -u manticore indexer products forum
+
+# Build all tables in config, rotate live
+sudo -u manticore indexer --all --rotate
+
+# Use a custom config file
+sudo -u manticore indexer --config /etc/myapp/manticore.conf my_table
+```
+
+<Note>
+  When running under the official Linux packages, `searchd` runs as the `manticore` user. Always run `indexer` with `sudo -u manticore` so that generated files have the right ownership.
+</Note>
+
+### Common flags
+
+| Flag | Description |
+|---|---|
+| `--all` | Build every table in the config |
+| `--rotate` | Build `.new` files, signal `searchd` to rotate them live |
+| `--quiet` | Suppress progress output (useful in cron) |
+| `--noprogress` | Show only final stats, not per-document progress |
+| `--config <file>` | Use an alternate configuration file |
+| `--merge <dst> <src>` | Merge `src` table into `dst` table |
+| `--buildstops <file> N` | Write the top N most-frequent words to a file |
+| `--buildfreqs` | Add frequencies to `--buildstops` output |
+| `--keep-attrs` | Preserve manually updated attributes on reindex |
+| `--dump-rows <file>` | Write fetched SQL rows to a MySQL-compatible dump |
+| `--print-rt <rt> <plain>` | Print source data as RT INSERT statements |
+| `--help` | Show all available options |
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Indexing error or warning (rotate was skipped on error) |
+| `2` | Indexing OK, but rotate failed |
+
+### Table rotation
+
+When `searchd` is running, never overwrite live table files directly. Use `--rotate` instead:
+
+1. `indexer --rotate` builds new files with a `.new` extension
+2. It sends `SIGHUP` to `searchd`
+3. `searchd` renames the existing files to `.old`, promotes `.new` to live, and discards `.old`
+
+```bash
+sudo -u manticore indexer --rotate --all
+```
+
+---
+
+## Fetching from Databases
+
+Manticore supports direct SQL source connections to MySQL, PostgreSQL, MS SQL Server, and any ODBC-compatible database.
+
+### Source configuration
+
+```ini
+source products_src {
+    # Database driver: mysql | pgsql | mssql | odbc
+    type     = mysql
+
+    # Connection settings
+    sql_host = localhost
+    sql_port = 3306
+    sql_db   = myshop
+    sql_user = reader
+    sql_pass = secret
+    # sql_sock = /var/lib/mysql/mysql.sock  (unix socket, Linux only)
+
+    # The main fetch query
+    # First column MUST be the document ID (unique, non-zero, positive integer)
+    sql_query = \
+        SELECT id, title, description, price, category_id, created_at \
+        FROM products \
+        WHERE active = 1
+
+    # Attribute type declarations (fields are text by default)
+    sql_attr_float     = price
+    sql_attr_uint      = category_id
+    sql_attr_timestamp = created_at
+
+    # Pre-query (e.g., set session variables)
+    sql_query_pre = SET NAMES utf8
+    sql_query_pre = SET SESSION group_concat_max_len = 65536
+}
+
+table products {
+    type   = plain
+    source = products_src
+    path   = /var/lib/manticore/products
+}
+```
+
+### Attribute type directives
+
+| Directive | Type |
+|---|---|
+| `sql_attr_uint` | 32-bit unsigned integer |
+| `sql_attr_bigint` | 64-bit signed integer |
+| `sql_attr_float` | 32-bit float |
+| `sql_attr_bool` | Boolean (1-bit integer) |
+| `sql_attr_timestamp` | Unix timestamp |
+| `sql_attr_string` | String attribute |
+| `sql_attr_json` | JSON attribute |
+| `sql_attr_multi` | MVA — list of uint32 values |
+| `sql_attr_multi_64` | MVA — list of int64 values |
+| `sql_field_string` | Indexed text field **and** stored as string attribute |
+
+### MVA from a joined query
+
+Multi-value attributes require a separate query that returns `(document_id, value)` pairs:
+
+```ini
+sql_attr_multi = uint tag_ids from query; \
+    SELECT product_id, tag_id FROM product_tags
+
+# Or use a range query for large datasets
+sql_attr_multi = uint category_ids from ranged-query; \
+    SELECT product_id, category_id FROM product_categories \
+    WHERE product_id >= $start AND product_id <= $end; \
+    SELECT MIN(product_id), MAX(product_id) FROM product_categories
+```
+
+### Ranged queries for large tables
+
+For very large source tables, use ranged queries to fetch data in chunks and avoid database timeouts:
+
+```ini
+sql_query_range = SELECT MIN(id), MAX(id) FROM products
+sql_range_step  = 10000
+
+sql_query = \
+    SELECT id, title, price, category_id \
+    FROM products \
+    WHERE id >= $start AND id <= $end AND active = 1
+```
+
+### PostgreSQL source
+
+```ini
+source pg_src {
+    type     = pgsql
+    sql_host = localhost
+    sql_port = 5432
+    sql_db   = mydb
+    sql_user = myuser
+    sql_pass = mypass
+
+    sql_query = SELECT id, title, body, author_id FROM articles
+    sql_attr_uint = author_id
+}
+```
+
+### ODBC source
+
+```ini
+source odbc_src {
+    type     = odbc
+    odbc_dsn = Driver={Oracle ODBC Driver};Dbq=myDB;Uid=user;Pwd=pass
+
+    sql_query = SELECT id, title, price FROM products
+    sql_attr_float = price
+}
+```
+
+### MySQL connection options
+
+```ini
+# Enable compression (useful when indexer and MySQL are on different hosts)
+mysql_connect_flags = 32
+
+# SSL settings
+mysql_ssl_cert = /path/to/client.crt
+mysql_ssl_key  = /path/to/client.key
+mysql_ssl_ca   = /path/to/ca.crt
+```
+
+---
+
+## Fetching from XML Streams
+
+The `xmlpipe2` source type reads a structured XML stream. The XML can be produced by a file, a script, or any program that writes to stdout.
+
+### XML format
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<sphinx:docset>
+
+  <!-- Optional: schema declaration -->
+  <sphinx:schema>
+    <sphinx:field name="subject"/>
+    <sphinx:field name="content"/>
+    <sphinx:attr name="published" type="timestamp"/>
+    <sphinx:attr name="author_id" type="int" bits="16" default="1"/>
+  </sphinx:schema>
+
+  <sphinx:document id="1234">
+    <subject>Search Engine Internals</subject>
+    <content>A deep dive into how full-text search engines work...</content>
+    <published>1697654400</published>
+    <author_id>42</author_id>
+  </sphinx:document>
+
+  <sphinx:document id="1235">
+    <subject>Getting started</subject>
+    <content>Introduction for new users...</content>
+    <published>1697740800</published>
+  </sphinx:document>
+
+  <!-- Optional: kill list to suppress documents in other tables -->
+  <sphinx:killlist>
+    <id>9999</id>
+  </sphinx:killlist>
+
+</sphinx:docset>
+```
+
+### XML source configuration
+
+```ini
+source xml_products {
+    type           = xmlpipe2
+    xmlpipe_command = cat /var/data/products_export.xml
+
+    # Declare schema if not embedded in the XML
+    xmlpipe_field          = title
+    xmlpipe_field          = description
+    xmlpipe_attr_float     = price
+    xmlpipe_attr_uint      = category_id
+    xmlpipe_attr_timestamp = updated_at
+}
+
+table products_xml {
+    type   = plain
+    source = xml_products
+    path   = /var/lib/manticore/products_xml
+}
+```
+
+The `xmlpipe_command` can be any shell command — a script, a database export tool, or a generator:
+
+```ini
+xmlpipe_command = python3 /opt/scripts/generate_products_xml.py
+```
+
+<Note>
+  Unknown XML elements (not declared in the schema) are silently ignored. All embedded HTML tags inside field values are also stripped. For non-UTF-8 streams, enable `xmlpipe_fixup_utf8 = 1`.
+</Note>
+
+---
+
+## Fetching from CSV / TSV Files
+
+The `tsvpipe` and `csvpipe` source types read flat files. They are simpler and often slightly faster than `xmlpipe2` for tabular data.
+
+- The **first column** is always the document ID
+- Remaining columns map to declared fields and attributes in order
+
+### TSV source
+
+Tab-delimited, no quoting rules:
+
+```ini
+source tsv_products {
+    type            = tsvpipe
+    tsvpipe_command = cat /var/data/products.tsv
+
+    tsvpipe_field        = name
+    tsvpipe_attr_float   = price
+    tsvpipe_attr_uint    = category_id
+    tsvpipe_attr_multi   = tag_ids
+}
+```
+
+Example TSV file:
+
+```
+1	Wireless Headphones	49.99	10	3,7,42
+2	Mechanical Keyboard	89.99	11	3,8
+3	Optical Mouse	29.99	11	3,9
+```
+
+### CSV source
+
+Comma-delimited with standard quoting rules (double-quoted fields, escaped double-quotes as `""`):
+
+```ini
+source csv_products {
+    type            = csvpipe
+    csvpipe_command = cat /var/data/products.csv
+
+    csvpipe_field        = name
+    csvpipe_attr_float   = price
+    csvpipe_attr_uint    = category_id
+    csvpipe_attr_string  = sku
+}
+```
+
+Example CSV file:
+
+```csv
+1,"Wireless Headphones",49.99,10,"WH-001"
+2,"Mechanical Keyboard",89.99,11,"KB-002"
+3,"Optical Mouse, USB",29.99,11,"MO-003"
+```
+
+### Available column directives (both TSV and CSV)
+
+| Directive prefix | Type |
+|---|---|
+| `tsvpipe_field` / `csvpipe_field` | Full-text text field |
+| `tsvpipe_field_string` / `csvpipe_field_string` | Text field + string attribute |
+| `tsvpipe_attr_uint` / `csvpipe_attr_uint` | 32-bit unsigned integer |
+| `tsvpipe_attr_bigint` / `csvpipe_attr_bigint` | 64-bit integer |
+| `tsvpipe_attr_float` / `csvpipe_attr_float` | Float |
+| `tsvpipe_attr_bool` / `csvpipe_attr_bool` | Boolean |
+| `tsvpipe_attr_timestamp` / `csvpipe_attr_timestamp` | Unix timestamp |
+| `tsvpipe_attr_string` / `csvpipe_attr_string` | String attribute |
+| `tsvpipe_attr_json` / `csvpipe_attr_json` | JSON attribute |
+| `tsvpipe_attr_multi` / `csvpipe_attr_multi` | MVA (uint32 list) |
+| `tsvpipe_attr_multi_64` / `csvpipe_attr_multi_64` | MVA (int64 list) |
+
+---
+
+## Main+Delta Pattern
+
+For very large datasets where full rebuilds are too slow to run frequently, combine a large **main** plain table with a small **delta** real-time (or plain) table:
+
+1. The main table is rebuilt infrequently (nightly, weekly)
+2. The delta table captures recent changes (rebuilt every minute, or used as an RT table)
+3. A distributed table queries both and merges results
+
+```ini
+# Delta source — only fetch rows modified in the last 2 days
+source delta_src {
+    type     = mysql
+    sql_host = localhost
+    sql_db   = mydb
+    sql_user = reader
+    sql_pass = secret
+
+    sql_query = \
+        SELECT id, title, body, updated_at \
+        FROM articles \
+        WHERE updated_at > UNIX_TIMESTAMP(NOW() - INTERVAL 2 DAY)
+
+    sql_attr_timestamp = updated_at
+}
+
+table main   { type = plain; source = main_src;  path = /data/main  }
+table delta  { type = plain; source = delta_src; path = /data/delta
+               killlist_target = main:kl }
+
+# Distributed table fans out to both
+table articles_all {
+    type  = distributed
+    local = main
+    local = delta
+}
+```
+
+When documents in `delta` supersede documents in `main`, the `killlist_target` directive ensures the older copies in `main` are suppressed.
+
+---
+
+## Merging Plain Tables
+
+`indexer --merge` physically combines two plain tables. This is useful for the main+delta pattern when the delta grows large enough to be folded back into the main:
+
+```bash
+# Merge delta into main, then rotate
+sudo -u manticore indexer --merge main delta --rotate
+
+# Merge with a filter (exclude deleted documents)
+sudo -u manticore indexer --merge main delta \
+    --merge-dst-range is_deleted 0 0 \
+    --rotate
+```
+
+---
+
+## Attaching a Plain Table to a Real-Time Table
+
+Once a plain table is built, you can attach it to a real-time table to get subsequent real-time updates:
+
+```sql
+ATTACH TABLE products_plain TO TABLE products_rt;
+```
+
+After attachment, the plain table is no longer accessible separately, and the data lives in the RT table where inserts and deletes work normally.
+
+---
+
+## Indexer Configuration in `manticore.conf`
+
+Global `indexer` settings go in the `indexer {}` block:
+
+```ini
+indexer {
+    mem_limit      = 512M    # RAM limit for build buffers (default: 128M)
+    write_buffer   = 4M      # Write buffer size (default: 1M)
+    max_iops       = 40      # I/O throttle: max operations per second
+    max_iosize     = 1048576 # I/O throttle: max single operation size
+    lemmatizer_cache = 256M  # Cache for lemmatizer dictionaries
+}
+```
+
+<Note>
+  Setting `mem_limit` too low hurts indexing speed. `256M` to `1024M` is appropriate for most datasets. Values that are too high can cause SQL timeouts during the long data collection phase.
+</Note>
+
+---
+
+## Scheduling Regular Rebuilds
+
+### Cron
+
+```bash
+# Rebuild the products table nightly at 2 AM
+0 2 * * * manticore /usr/bin/indexer --config /etc/manticoresearch/manticore.conf --rotate products
+```
+
+### systemd timer
+
+```ini
+# /etc/systemd/system/manticore-indexer@.timer
+[Unit]
+Description=Manticore Search indexer for %i
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=5m
+Unit=manticore-indexer@%i.service
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl enable manticore-indexer@products.timer
+systemctl start manticore-indexer@products.timer
+```
+
+---
+
+## Real-Time Data Sync
+
+For continuous data ingestion into **real-time tables** (not plain tables), Manticore integrates with:
+
+- **[Kafka](https://manticoresearch.com)** — sync from Kafka topics directly into an RT table
+- **[Logstash](https://manticoresearch.com)** — route Logstash pipeline output to Manticore
+- **[Filebeat](https://manticoresearch.com)** — ship log files to Manticore
+- **[Vector.dev](https://manticoresearch.com)** — use Vector as a data pipeline into Manticore
+
+For these integrations, data goes into real-time tables via the HTTP JSON API rather than through `indexer`.
+
+## See Also
+
+- [Tables Overview](/tables/overview) — plain table concepts and limitations
+- [Insert, Update & Delete](/data/insert-update-delete) — real-time data operations
+- [NLP & Tokenization](/tables/nlp-tokenization) — configure text analysis for your tables

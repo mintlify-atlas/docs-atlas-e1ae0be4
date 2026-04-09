@@ -1,0 +1,600 @@
+---
+title: "Full-Text Search"
+description: "Learn how to use Manticore Search's MATCH() syntax, full-text operators, ranking, highlighting, autocomplete, and spell correction to build powerful search experiences."
+---
+
+Manticore Search provides a full-text search engine that tokenizes, indexes, and scores documents using the same settings applied at index time. The `MATCH()` clause is the entry point for all full-text queries.
+
+## Basic MATCH() syntax
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    SELECT * FROM products WHERE MATCH('search query');
+    ```
+
+    You can combine `MATCH()` with attribute filters using `AND`. OR relations between full-text matches and attribute filters are not supported.
+
+    ```sql
+    SELECT * FROM products WHERE MATCH('laptop') AND price < 1500;
+    ```
+
+    There must be at most one `MATCH()` per `SELECT`. If no `MATCH()` is provided, the query becomes a fullscan.
+  </Tab>
+  <Tab title="HTTP">
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": {
+        "match": { "*": "search query" }
+      }
+    }
+    ```
+
+    You can search specific fields, multiple fields, or all fields:
+
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": {
+        "match": { "title,description": "laptop" }
+      }
+    }
+    ```
+
+    Use `_all` or `*` to search all fields. Use `!field` to exclude a field:
+
+    ```json
+    {
+      "match": { "!title": "keyword" }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Full-text operators
+
+The query string supports operators that control how keywords must appear in matching documents.
+
+### Boolean operators
+
+The implicit AND operator is always present — both words must appear in the document:
+
+```sql
+SELECT * FROM articles WHERE MATCH('hello world');
+```
+
+Use `|` for OR (higher precedence than AND):
+
+```sql
+SELECT * FROM articles WHERE MATCH('cat | dog | mouse');
+```
+
+Negate a keyword with `-` or `!`:
+
+```sql
+SELECT * FROM articles WHERE MATCH('database -oracle');
+```
+
+<Note>
+Queries containing only negations are not supported by default. Enable them with the `not_terms_only_allowed` server option.
+</Note>
+
+### Phrase search
+
+Enclose terms in double quotes to require them to be adjacent:
+
+```sql
+SELECT * FROM articles WHERE MATCH('"machine learning"');
+```
+
+The HTTP equivalent uses `match_phrase`:
+
+```json
+POST /search
+{
+  "table": "articles",
+  "query": {
+    "match_phrase": { "*": "machine learning" }
+  }
+}
+```
+
+### Proximity search
+
+Find documents where words appear within N words of each other:
+
+```sql
+-- All three words within a span of 8 words
+SELECT * FROM articles WHERE MATCH('"cat dog mouse"~5');
+```
+
+### Quorum matching
+
+Match documents that contain at least N out of the specified words:
+
+```sql
+-- At least 3 of the 6 words must be present
+SELECT * FROM articles WHERE MATCH('"the world is a wonderful place"/3');
+
+-- Equivalent using percentage (50% = 3 of 6)
+SELECT * FROM articles WHERE MATCH('"the world is a wonderful place"/0.5');
+```
+
+### Field-specific search
+
+Restrict matching to a specific field using `@field`:
+
+```sql
+-- Match "python" only in the title field
+SELECT * FROM articles WHERE MATCH('@title python');
+
+-- Match across multiple fields
+SELECT * FROM articles WHERE MATCH('@(title,body) python tutorial');
+
+-- Exclude a field
+SELECT * FROM articles WHERE MATCH('@!title python');
+```
+
+### Proximity (NEAR) operator
+
+The `NEAR/N` operator is more flexible than proximity search — it accepts arbitrary subexpressions:
+
+```sql
+SELECT * FROM articles WHERE MATCH('hello NEAR/3 world NEAR/4 "my test"');
+```
+
+### Strict order operator
+
+The `<<` operator (before operator) matches only when keywords appear in the specified left-to-right order:
+
+```sql
+SELECT * FROM articles WHERE MATCH('machine << learning << algorithm');
+```
+
+### Wildcard operators
+
+Match words by prefix, suffix, or infix (requires `min_infix_len` or `min_prefix_len` on the table):
+
+```sql
+SELECT * FROM articles WHERE MATCH('nation*');   -- prefix
+SELECT * FROM articles WHERE MATCH('*national'); -- suffix
+SELECT * FROM articles WHERE MATCH('*nation*');  -- infix
+```
+
+Single-character wildcard `?` and optional-character wildcard `%` are also supported:
+
+```sql
+SELECT * FROM articles WHERE MATCH('t?st');   -- matches "test" not "teast"
+SELECT * FROM articles WHERE MATCH('tes%');   -- matches "tes" or "test"
+```
+
+### NOTNEAR operator
+
+Matches the left argument only when the right argument is absent or farther than N words away:
+
+```sql
+SELECT * FROM articles WHERE MATCH('Church NOTNEAR/3 street');
+```
+
+### SENTENCE and PARAGRAPH operators
+
+Match keywords that appear in the same sentence or paragraph (requires `index_sp` enabled):
+
+```sql
+SELECT * FROM articles WHERE MATCH('all SENTENCE words SENTENCE "in one sentence"');
+SELECT * FROM articles WHERE MATCH('"Bill Gates" PARAGRAPH "Steve Jobs"');
+```
+
+## HTTP query types
+
+The JSON API provides several query types for full-text matching:
+
+<Tabs>
+  <Tab title="match">
+    Matches specified keywords in fields. Keywords are combined with OR by default:
+
+    ```json
+    POST /search
+    {
+      "table": "articles",
+      "query": {
+        "match": {
+          "content,title": {
+            "query": "python tutorial",
+            "operator": "and"
+          }
+        }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="match_phrase">
+    Requires the entire phrase to match:
+
+    ```json
+    POST /search
+    {
+      "table": "articles",
+      "query": {
+        "match_phrase": { "_all": "had grown quite" }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="query_string">
+    Accepts a full-text query using `MATCH()` syntax:
+
+    ```json
+    POST /search
+    {
+      "table": "articles",
+      "query": {
+        "query_string": "@comment_text \"find joe fast\"/2"
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="match_all">
+    Returns all documents without filtering:
+
+    ```json
+    POST /search
+    {
+      "table": "articles",
+      "query": {
+        "match_all": {}
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Ranking and scoring
+
+Manticore Search assigns a relevance weight to each matched document. By default, full-text queries sort results by `weight() DESC`.
+
+### Built-in rankers
+
+Select a ranker using the `OPTION ranker` clause:
+
+```sql
+SELECT * FROM articles WHERE MATCH('python') OPTION ranker=bm25;
+```
+
+| Ranker | Description |
+|--------|-------------|
+| `proximity_bm25` | Default. Combines phrase proximity (LCS) and BM25. |
+| `bm25` | Statistical BM25 ranking only. Faster but lower quality for multi-keyword queries. |
+| `none` | No ranking — all matches get weight 1. Boolean search mode. |
+| `wordcount` | Ranks by total keyword occurrence count. |
+| `proximity` | Returns raw phrase proximity (LCS) value. |
+| `sph04` | Boosts matches at the beginning or end of fields. |
+| `expr` | Custom ranking formula defined at query time. |
+
+### Custom ranking expressions
+
+The `expr` ranker lets you define a scoring formula using built-in factors:
+
+```sql
+-- Custom formula: prioritize exact matches and field position
+SELECT * FROM articles
+WHERE MATCH('python tutorial')
+OPTION ranker=expr('sum(lcs*user_weight)*1000+bm25');
+
+-- BM25 with precise parameters
+SELECT * FROM articles
+WHERE MATCH('python')
+OPTION ranker=expr('sum(user_weight)*1000+bm25a(1.2, 0.75)');
+```
+
+Key ranking factors available in expressions:
+
+| Factor | Level | Description |
+|--------|-------|-------------|
+| `bm25` | Document | BM25 relevance estimate |
+| `bm25a(k1, b)` | Document | Precise BM25 with configurable parameters |
+| `bm25f(k1, b, {field=weight})` | Document | BM25F with per-field weights |
+| `lcs` | Field | Longest common subsequence between query and document |
+| `hit_count` | Field | Total keyword occurrence count |
+| `word_count` | Field | Unique keywords matched |
+| `tf_idf` | Field | Sum of TF×IDF over matched keywords |
+| `min_hit_pos` | Field | Position of first matched keyword |
+| `exact_hit` | Field | Whether query exactly equals the field |
+| `atc` | Field | Aggregate term closeness (proximity + frequency) |
+| `wlccs` | Field | Weighted longest contiguous subsequence |
+
+Field-level factors must be aggregated with `sum()` or `top()`:
+
+```sql
+-- Sum LCS across all fields, then add document-level BM25
+OPTION ranker=expr('sum(lcs*user_weight)*1000+bm25')
+```
+
+<Note>
+When using `atc`, add `OPTION idf='plain,tfidf_unnormalized'` to avoid unexpected results from the logarithm in the ATC formula.
+</Note>
+
+### Field weights
+
+Boost specific fields in ranking:
+
+```sql
+SELECT * FROM articles
+WHERE MATCH('python')
+OPTION field_weights=(title=10, body=1);
+```
+
+### IDF configuration
+
+Configure the IDF normalization behavior:
+
+```sql
+-- Plain IDF: no keyword penalization
+SELECT * FROM articles WHERE MATCH('the | something') OPTION idf=plain;
+
+-- Precise BM25 without normalization drift
+SELECT * FROM articles WHERE MATCH('word') OPTION idf='plain,tfidf_unnormalized';
+```
+
+## Highlighting
+
+Manticore retrieves original field contents from document storage and highlights matched keywords.
+
+<Tabs>
+  <Tab title="SQL">
+    Basic highlighting with default options (`<b>` tags):
+
+    ```sql
+    SELECT HIGHLIGHT() FROM books WHERE MATCH('try');
+    ```
+
+    Highlight specific fields only:
+
+    ```sql
+    SELECT HIGHLIGHT({}, 'title,content') FROM books WHERE MATCH('python|robot');
+    ```
+
+    Custom highlight tags:
+
+    ```sql
+    SELECT HIGHLIGHT({before_match='[match]', after_match='[/match]'})
+    FROM books WHERE MATCH('python');
+    ```
+
+    Limit snippet size:
+
+    ```sql
+    SELECT HIGHLIGHT({limit=50}) FROM books WHERE MATCH('try|gets|down|said');
+    ```
+
+    Full HIGHLIGHT() syntax:
+
+    ```sql
+    HIGHLIGHT([options], [field_list], [query])
+    ```
+  </Tab>
+  <Tab title="HTTP">
+    Add a `highlight` object to highlight all fields:
+
+    ```json
+    POST /search
+    {
+      "table": "books",
+      "query": { "match": { "*": "python robot" } },
+      "highlight": {}
+    }
+    ```
+
+    Highlight specific fields with a snippet size limit:
+
+    ```json
+    POST /search
+    {
+      "table": "books",
+      "query": { "match": { "*": "python robot" } },
+      "highlight": {
+        "fields": ["content"],
+        "limit": 100
+      }
+    }
+    ```
+
+    The response includes a `highlight` property per hit with arrays of snippets per field:
+
+    ```json
+    {
+      "hits": {
+        "hits": [
+          {
+            "_id": 1,
+            "_score": 2788,
+            "_source": { "title": "Learning Python", "content": "..." },
+            "highlight": {
+              "content": [
+                "Introduction to <b>Python</b> programming",
+                "Build <b>robots</b> with Python"
+              ]
+            }
+          }
+        ]
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Highlighting options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `before_match` | `<b>` | String inserted before a matched keyword |
+| `after_match` | `</b>` | String inserted after a matched keyword |
+| `limit` | 256 | Maximum snippet size in characters (per field) |
+| `limit_words` | 0 | Maximum words in result (0 = no limit) |
+| `limit_snippets` | 0 | Maximum number of snippets (0 = no limit) |
+| `around` | 5 | Words to select around each matching block |
+| `allow_empty` | 0 | Return empty string if no match found |
+| `weight_order` | 0 | Sort snippets by relevance instead of position |
+| `force_all_words` | 0 | Ignore length limit until all keywords included |
+| `html_strip_mode` | `index` | HTML stripping: `none`, `strip`, `index`, `retain` |
+
+## Autocomplete
+
+Manticore provides autocomplete as you type using `CALL AUTOCOMPLETE` (requires Manticore Buddy and `min_infix_len` enabled on the table).
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    CALL AUTOCOMPLETE('hello', 'comment');
+    ```
+
+    With fuzzy matching disabled:
+
+    ```sql
+    CALL AUTOCOMPLETE('hello', 'comment', 0 as fuzziness);
+    ```
+
+    With keyboard layout detection (detects wrong layout input):
+
+    ```sql
+    CALL AUTOCOMPLETE('ghbdtn', 'comment', 'us,ru' as layouts);
+    ```
+  </Tab>
+  <Tab title="HTTP">
+    ```json
+    POST /autocomplete
+    {
+      "table": "comment",
+      "query": "hello",
+      "options": {
+        "fuzziness": 2,
+        "layouts": ["us", "ru"]
+      }
+    }
+    ```
+
+    Response:
+
+    ```json
+    [
+      {
+        "total": 8,
+        "data": [
+          { "query": "hello" },
+          { "query": "hell" },
+          { "query": "shell" }
+        ]
+      }
+    ]
+    ```
+  </Tab>
+</Tabs>
+
+### Autocomplete options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `fuzziness` | `2` | Levenshtein distance for typo correction (0 to disable) |
+| `layouts` | none | Keyboard layouts for wrong-layout detection (e.g., `us,ru`) |
+| `preserve` | `0` | Keep words without fuzzy matches in results |
+| `append` | false | Append `*` for prefix expansion |
+| `prepend` | false | Prepend `*` for suffix expansion |
+| `force_bigrams` | `0` | Use bigrams for better transposition handling |
+
+### CALL KEYWORDS (alternative autocomplete)
+
+For word-level autocomplete using the table dictionary:
+
+```sql
+-- Find all words starting with "cat" sorted by hit count
+CALL KEYWORDS('cat*', 'articles', 1 as stats, 'hits' as sort_mode);
+```
+
+Result:
+
+```
++------+-----------+-------------+------+------+
+| qpos | tokenized | normalized  | docs | hits |
++------+-----------+-------------+------+------+
+| 1    | cat*      | cat         | 1    | 2    |
+| 1    | cat*      | carnivorous | 1    | 1    |
+| 1    | cat*      | catus       | 1    | 1    |
++------+-----------+-------------+------+------+
+```
+
+## Spell correction
+
+Manticore provides fuzzy search and spell suggestion commands for "did you mean?" functionality.
+
+### Fuzzy search
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    -- Basic fuzzy search
+    SELECT * FROM articles WHERE MATCH('someting') OPTION fuzzy=1;
+
+    -- With custom Levenshtein distance and layout detection
+    SELECT * FROM articles
+    WHERE MATCH('ghbdtn')
+    OPTION fuzzy=1, layouts='us,ru', distance=2;
+    ```
+
+    <Note>
+    In the MATCH clause for fuzzy search, use only plain words or phrase search operator. Other full-text operators are not supported.
+    </Note>
+  </Tab>
+  <Tab title="HTTP">
+    ```json
+    POST /search
+    {
+      "table": "articles",
+      "query": {
+        "match": { "*": "someting" }
+      },
+      "options": {
+        "fuzzy": true,
+        "distance": 2,
+        "layouts": ["us", "ru"]
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### CALL SUGGEST / CALL QSUGGEST
+
+Get spelling suggestions for a word from the table dictionary (requires `min_infix_len` and `dict=keywords`):
+
+```sql
+-- Suggest corrections for "crossbudy"
+CALL SUGGEST('crossbudy', 'products');
+```
+
+```
++-----------+----------+------+
+| suggest   | distance | docs |
++-----------+----------+------+
+| crossbody | 1        | 1    |
++-----------+----------+------+
+```
+
+- `CALL SUGGEST` corrects the **first** word in the input
+- `CALL QSUGGEST` corrects the **last** word in the input (useful for "as you type" correction)
+
+Return the full sentence with the last word corrected:
+
+```sql
+CALL QSUGGEST('bag with tasel', 'products', 1 as sentence);
+```
+
+```
++-------------------+----------+------+
+| suggest           | distance | docs |
++-------------------+----------+------+
+| bag with tassel   | 1        | 1    |
++-------------------+----------+------+
+```

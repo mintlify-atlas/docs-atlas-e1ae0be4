@@ -1,0 +1,609 @@
+---
+title: "Search API"
+description: "Reference for the POST /search endpoint: query DSL, filters, sorting, highlighting, facets, KNN vector search, and response format."
+---
+
+The `/search` endpoint performs full-text and attribute-based searches against a Manticore table.
+
+```
+POST /search
+```
+
+## Request body
+
+<ParamField body="table" type="string" required>
+  Name of the table to search.
+</ParamField>
+
+<ParamField body="query" type="object">
+  Query definition. Can be a full-text query, filter, or a combination using
+  `bool`. If omitted, matches all documents (equivalent to `match_all`).
+
+  <Expandable title="query types">
+    <ParamField body="query.match" type="object">
+      Full-text keyword search against one or more fields.
+
+      ```json
+      { "match": { "title": "running shoes" } }
+      ```
+
+      Search all fields with `*` or `_all`. Exclude a field with `!field`.
+      Control the multi-keyword operator with `"operator": "and"` (default is `or`).
+      Boost a field's IDF score with `"boost": 2.0`.
+    </ParamField>
+
+    <ParamField body="query.match_phrase" type="object">
+      Phrase search — keywords must appear adjacent and in order.
+
+      ```json
+      { "match_phrase": { "_all": "had grown quite" } }
+      ```
+    </ParamField>
+
+    <ParamField body="query.query_string" type="string">
+      Full-text query using Manticore's extended query syntax (same as the SQL
+      `MATCH()` expression). Supports operators like `|`, `-`, `"phrase"`,
+      `NEAR/N`, `NOTNEAR/N`, and field operators like `@title`.
+
+      ```json
+      { "query_string": "Church NOTNEAR/3 street" }
+      ```
+    </ParamField>
+
+    <ParamField body="query.match_all" type="object">
+      Returns all documents without any matching condition. Pass an empty object.
+
+      ```json
+      { "match_all": {} }
+      ```
+    </ParamField>
+
+    <ParamField body="query.bool" type="object">
+      Combines multiple queries and filters using boolean logic.
+
+      ```json
+      {
+        "bool": {
+          "must": [...],
+          "should": [...],
+          "must_not": [...]
+        }
+      }
+      ```
+    </ParamField>
+
+    <ParamField body="query.equals" type="object">
+      Exact equality filter for integer, float, or string attributes.
+
+      ```json
+      { "equals": { "price": 500 } }
+      ```
+    </ParamField>
+
+    <ParamField body="query.in" type="object">
+      Checks whether an attribute value is in a given set.
+
+      ```json
+      { "in": { "price": [1, 10, 100] } }
+      ```
+    </ParamField>
+
+    <ParamField body="query.range" type="object">
+      Matches documents where an attribute value falls within a range. Supports
+      `gte`, `gt`, `lte`, `lt`.
+
+      ```json
+      { "range": { "price": { "gte": 500, "lte": 1000 } } }
+      ```
+    </ParamField>
+
+    <ParamField body="query.geo_distance" type="object">
+      Filters documents within a geographic radius.
+
+      ```json
+      {
+        "geo_distance": {
+          "location_anchor": { "lat": 49, "lon": 15 },
+          "location_source": "attr_lat,attr_lon",
+          "distance_type": "adaptive",
+          "distance": "100 km"
+        }
+      }
+      ```
+    </ParamField>
+
+    <ParamField body="query.knn" type="object">
+      K-nearest neighbor vector search. Requires a `float_vector` attribute
+      configured with `knn_type='hnsw'`.
+
+      ```json
+      {
+        "knn": {
+          "field": "image_vector",
+          "query": [0.286569, -0.031816, 0.066684, 0.032926],
+          "ef": 2000
+        }
+      }
+      ```
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="highlight" type="object">
+  Request highlighted snippets from matched fields. Pass an empty object `{}`
+  to highlight all fields, or specify `"fields"` to limit which fields are
+  highlighted.
+
+  <Expandable title="highlight options">
+    <ParamField body="highlight.fields" type="array">
+      List of field names to highlight.
+    </ParamField>
+
+    <ParamField body="highlight.before_match" type="string" default="<b>">
+      String inserted before each matched keyword.
+    </ParamField>
+
+    <ParamField body="highlight.after_match" type="string" default="</b>">
+      String inserted after each matched keyword.
+    </ParamField>
+
+    <ParamField body="highlight.limit" type="integer" default="256">
+      Maximum snippet size in characters.
+    </ParamField>
+
+    <ParamField body="highlight.around" type="integer" default="5">
+      Number of words to include around each matched keyword block.
+    </ParamField>
+
+    <ParamField body="highlight.allow_empty" type="integer" default="0">
+      When set to `1`, returns an empty string instead of the start of the
+      document when no snippet could be generated.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="sort" type="array">
+  Array of sort criteria. Each element can be a field name string (ascending
+  by default), `"_score"` (descending by default), or an object specifying
+  field and order.
+
+  ```json
+  "sort": ["_score", { "price": "desc" }]
+  ```
+
+  For multi-value attributes (MVA), add a `"mode"` key (`"min"` or `"max"`):
+
+  ```json
+  "sort": [{ "tags": { "order": "desc", "mode": "max" } }]
+  ```
+</ParamField>
+
+<ParamField body="limit" type="integer" default="20">
+  Maximum number of documents to return.
+</ParamField>
+
+<ParamField body="offset" type="integer" default="0">
+  Number of documents to skip (for pagination).
+</ParamField>
+
+<ParamField body="_source" type="string | array">
+  Field selection. Pass a field name, a list of field names, or `"*"` for all
+  fields.
+
+  ```json
+  "_source": ["title", "price"]
+  ```
+</ParamField>
+
+<ParamField body="aggs" type="object">
+  Faceted aggregations. Each key is an aggregation name; the value specifies
+  the field and optional `size` and `sort`.
+
+  ```json
+  "aggs": {
+    "by_brand": {
+      "terms": {
+        "field": "brand_id",
+        "size": 10
+      }
+    }
+  }
+  ```
+</ParamField>
+
+<ParamField body="track_scores" type="boolean" default="false">
+  When sorting by a non-score field, set to `true` to also compute and return
+  relevance scores.
+</ParamField>
+
+<ParamField body="options" type="object">
+  Additional query options (mirrors SQL `OPTION` clause), such as `ranker`,
+  `field_weights`, `max_matches`, and `idf`.
+
+  ```json
+  "options": { "ranker": "bm25", "max_matches": 1000 }
+  ```
+</ParamField>
+
+## Response fields
+
+<ResponseField name="took" type="integer">
+  Execution time in milliseconds.
+</ResponseField>
+
+<ResponseField name="timed_out" type="boolean">
+  Whether the query was cut short by a timeout.
+</ResponseField>
+
+<ResponseField name="hits" type="object">
+  Container for matched documents.
+
+  <Expandable title="hits fields">
+    <ResponseField name="hits.total" type="integer">
+      Total number of matching documents.
+    </ResponseField>
+
+    <ResponseField name="hits.total_relation" type="string">
+      `"eq"` when the count is exact; `"gte"` when it is a lower bound.
+    </ResponseField>
+
+    <ResponseField name="hits.hits" type="array">
+      Array of matched document objects.
+
+      <Expandable title="hit object fields">
+        <ResponseField name="_id" type="integer">
+          Document ID.
+        </ResponseField>
+
+        <ResponseField name="_score" type="integer">
+          Relevance score. Higher is more relevant.
+        </ResponseField>
+
+        <ResponseField name="_knn_dist" type="float">
+          Distance from the query vector (only present in KNN searches).
+        </ResponseField>
+
+        <ResponseField name="_source" type="object">
+          Document fields as specified by `_source`.
+        </ResponseField>
+
+        <ResponseField name="highlight" type="object">
+          Highlighted snippets per field (only present when `highlight` was
+          requested). Each field maps to an array of snippet strings.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="aggregations" type="object">
+  Facet results. Each key matches an `aggs` group name and contains a
+  `buckets` array of `{key, doc_count}` objects.
+</ResponseField>
+
+---
+
+## Examples
+
+### Full-text match
+
+<CodeGroup>
+
+```bash curl
+curl -X POST http://localhost:9308/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "query": {
+      "match": { "*": "bag tassel" }
+    },
+    "_source": ["title", "price"],
+    "limit": 5
+  }'
+```
+
+```python Python
+result = search_api.search({
+    "table": "products",
+    "query": {"match": {"*": "bag tassel"}},
+    "_source": ["title", "price"],
+    "limit": 5
+})
+```
+
+```javascript JavaScript
+const res = await searchApi.search({
+    table: "products",
+    query: { match: { "*": "bag tassel" } },
+    _source: ["title", "price"],
+    limit: 5
+});
+```
+
+</CodeGroup>
+
+```json Response
+{
+  "took": 2,
+  "timed_out": false,
+  "hits": {
+    "total": 3,
+    "total_relation": "eq",
+    "hits": [
+      {
+        "_id": 1,
+        "_score": 2319,
+        "_source": {
+          "title": "Crossbody Bag with Tassel",
+          "price": 19.85
+        }
+      }
+    ]
+  }
+}
+```
+
+### Bool query with filters
+
+```json Request
+POST /search
+{
+  "table": "products",
+  "query": {
+    "bool": {
+      "must": [
+        { "match": { "_all": "bag" } },
+        { "range": { "price": { "gte": 10, "lte": 50 } } }
+      ],
+      "must_not": {
+        "equals": { "discontinued": 1 }
+      }
+    }
+  }
+}
+```
+
+### match — single field and multi-field
+
+```json
+{
+  "query": {
+    "match": { "title": "running shoes" }
+  }
+}
+```
+
+Search multiple fields separated by a comma:
+
+```json
+{
+  "query": {
+    "match": {
+      "title,description": {
+        "query": "running shoes",
+        "operator": "and"
+      }
+    }
+  }
+}
+```
+
+### bool — must / should / must_not
+
+`must` clauses are AND conditions. `should` clauses are OR conditions (at
+least one must match when there are no `must` clauses). `must_not` excludes
+matching documents.
+
+```json
+POST /search
+{
+  "table": "test1",
+  "query": {
+    "bool": {
+      "must": [
+        { "match": { "_all": "product" } },
+        { "range": { "price": { "gte": 500, "lte": 1000 } } }
+      ],
+      "must_not": {
+        "range": { "revision": { "lt": 15 } }
+      }
+    }
+  }
+}
+```
+
+Bool queries can be nested inside other bool queries for complex logic:
+
+```json
+{
+  "query": {
+    "bool": {
+      "must": [
+        { "equals": { "a": 2 } },
+        {
+          "bool": {
+            "should": [
+              { "equals": { "a": 10 } },
+              { "equals": { "b": 0 } }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### Geo distance filter
+
+```json
+POST /search
+{
+  "table": "locations",
+  "query": {
+    "geo_distance": {
+      "location_anchor": { "lat": 52.396, "lon": -1.774 },
+      "location_source": "latitude_deg,longitude_deg",
+      "distance_type": "adaptive",
+      "distance": "10000 m"
+    }
+  }
+}
+```
+
+Geo distance can be combined with other filters inside a `bool` query.
+
+### Highlighting
+
+```json
+POST /search
+{
+  "table": "books",
+  "query": { "match": { "*": "robots" } },
+  "highlight": {
+    "fields": ["content"],
+    "before_match": "<em>",
+    "after_match": "</em>",
+    "limit": 200
+  }
+}
+```
+
+```json Response (highlight field in each hit)
+{
+  "hits": {
+    "hits": [
+      {
+        "_id": 1,
+        "_score": 2788,
+        "_source": { "title": "Books one", "content": "..." },
+        "highlight": {
+          "content": [
+            "They followed Bander. The <em>robots</em> remained at a polite distance, "
+          ]
+        }
+      }
+    ]
+  }
+}
+```
+
+### Sorting
+
+Sort by relevance score descending, then by ID ascending:
+
+```json
+{
+  "table": "products",
+  "query": { "match": { "title": "bag" } },
+  "sort": ["_score", "id"]
+}
+```
+
+Sort by a field with an explicit direction:
+
+```json
+{
+  "sort": [{ "price": "desc" }, "_score"]
+}
+```
+
+Or using the `order` property syntax:
+
+```json
+{
+  "sort": [{ "price": { "order": "desc" } }]
+}
+```
+
+### Faceted search (aggregations)
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": { "match_all": {} },
+  "limit": 10,
+  "aggs": {
+    "by_brand": {
+      "terms": {
+        "field": "brand_id",
+        "size": 5
+      }
+    },
+    "by_price_range": {
+      "terms": {
+        "field": "price_bucket",
+        "size": 10
+      }
+    }
+  }
+}
+```
+
+```json Response (aggregations section)
+{
+  "hits": { "total": 1000, "hits": [...] },
+  "aggregations": {
+    "by_brand": {
+      "buckets": [
+        { "key": 1, "doc_count": 254 },
+        { "key": 2, "doc_count": 198 }
+      ]
+    }
+  }
+}
+```
+
+### KNN vector search
+
+Requires the table to have a `float_vector` attribute configured with
+`knn_type='hnsw'`. See the [Index API](/api/index) for how to insert vector
+data.
+
+```json
+POST /search
+{
+  "table": "products",
+  "knn": {
+    "field": "image_vector",
+    "query": [0.286569, -0.031816, 0.066684, 0.032926],
+    "ef": 2000,
+    "rescore": true,
+    "oversampling": 3.0
+  },
+  "limit": 10
+}
+```
+
+<Tip>
+To use auto-embeddings (text-to-vector), pass a text string instead of a
+vector array in `"query"`, provided the table was created with a `MODEL_NAME`
+and `FROM` configuration.
+</Tip>
+
+```json Response
+{
+  "hits": {
+    "total": 2,
+    "hits": [
+      {
+        "_id": 1,
+        "_score": 1,
+        "_knn_dist": 0.28146550,
+        "_source": { "title": "yellow bag" }
+      }
+    ]
+  }
+}
+```
+
+KNN parameters:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `field` | string | Float vector attribute name |
+| `query` | array or string | Query vector or text (for auto-embeddings) |
+| `ef` | integer | Search list size; higher means more accurate but slower (default: 10) |
+| `rescore` | boolean | Recalculate distances with full-precision vectors after quantized search (default: `true`) |
+| `oversampling` | float | Multiplier for candidate retrieval before rescoring (default: `3.0`) |

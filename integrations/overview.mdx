@@ -1,0 +1,86 @@
+---
+title: "Integrations Overview"
+description: "Connect Manticore Search to your data pipelines, visualization tools, and database clients using its MySQL-compatible and Elasticsearch-compatible APIs."
+---
+
+Manticore Search integrates with a wide ecosystem of tools through two primary compatibility layers:
+
+- **MySQL protocol** (port `9306`) — works with any MySQL client, BI tool, or ORM
+- **Elasticsearch-compatible HTTP API** (port `9308`) — works with Logstash, Filebeat, Kibana, and other Elastic Stack tooling
+
+<Note>
+Most integrations that talk to Manticore's HTTP API require [Manticore Buddy](https://github.com/manticoresoftware/manticoresearch-buddy) to be installed and running alongside the main `searchd` process. Manticore Buddy is automatically installed and started when you install the `manticore` package from the official repositories.
+</Note>
+
+## Integration categories
+
+<CardGroup cols={2}>
+  <Card title="Logstash, Beats & friends" icon="filter" href="/integrations/logstash-beats">
+    **Data ingestion pipelines**
+
+    Ship logs and events from any source into Manticore in real time.
+
+    - **Logstash** — Versions 7.6–9.3 supported via the `elasticsearch` output plugin
+    - **Filebeat** — Lightweight log shipper; versions 7.17–9.3 supported
+    - **Fluent Bit** — Lightweight cross-platform log processor using the `es` output
+    - **Vector.dev** — Observability pipeline by Datadog with Elasticsearch sink
+  </Card>
+
+  <Card title="Kafka" icon="database" href="/integrations/kafka">
+    **Real-time event streaming**
+
+    Manticore has a built-in Kafka consumer powered by Manticore Buddy. Define sources, destination tables, and materialized views to continuously index Kafka topics.
+
+    - Apache Kafka versions 3.7.0–4.1.0 tested and supported
+    - `CREATE SOURCE` / `CREATE MATERIALIZED VIEW` SQL syntax
+    - Partition-based sharding support
+  </Card>
+
+  <Card title="Grafana & Kibana" icon="chart-bar" href="/integrations/grafana-kibana">
+    **Visualization & dashboards**
+
+    Build interactive dashboards on top of your Manticore data.
+
+    - **Grafana** — Connect via the MySQL data source connector; prebuilt Prometheus monitoring dashboard available
+    - **Kibana** — Version 7.6.0 supported via Elasticsearch-compatible API
+    - **Apache Superset** — MySQL connection via Superset 3.x
+    - **DBeaver** — Full SQL client via JDBC/MySQL driver
+  </Card>
+
+  <Card title="DBeaver & MySQL extensions" icon="plug" href="/integrations/grafana-kibana#mysql-extensions">
+    **MySQL-compatible clients & storage engines**
+
+    Use Manticore directly from a MySQL server or any MySQL-compatible client.
+
+    - **FEDERATED engine** — Query Manticore tables from inside MySQL/MariaDB
+    - **SphinxSE** — MySQL storage engine plugin for tight MySQL integration
+    - **ProxySQL** — Route MySQL queries to Manticore
+    - **Any MySQL client** — `mysql`, `mycli`, Sequel Pro, TablePlus, etc.
+  </Card>
+</CardGroup>
+
+## How compatibility works
+
+| Feature | MySQL port (`9306`) | HTTP port (`9308`) |
+|---|---|---|
+| Standard SQL queries | Yes | Yes (JSON body) |
+| Full-text `MATCH()` | Yes | Yes |
+| Elasticsearch bulk indexing | No | Yes |
+| Kibana / Filebeat / Logstash | No | Yes |
+| Grafana MySQL connector | Yes | No |
+| DBeaver / JDBC | Yes | No |
+
+## Quick connection reference
+
+```bash
+# MySQL client
+mysql -h 127.0.0.1 -P 9306 -u root
+
+# HTTP / Elasticsearch-compatible API
+curl http://localhost:9308/sql -d "query=SHOW TABLES"
+
+# Elasticsearch bulk insert
+curl -X POST http://localhost:9308/_bulk \
+  -H 'Content-Type: application/json' \
+  -d '{"index":{"_index":"my_table"}}\n{"title":"hello world"}\n'
+```

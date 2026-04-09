@@ -1,0 +1,535 @@
+---
+title: "Advanced Search Features"
+description: "Explore Manticore Search advanced capabilities: percolate queries, table JOINs, multi-queries, distributed searching, query caching, sub-selects, and the cost-based optimizer."
+---
+
+This page covers advanced Manticore Search features for production-scale deployments and complex query patterns.
+
+<AccordionGroup>
+
+<Accordion title="Percolate queries (stream filtering)">
+
+Percolate queries invert the traditional search model: instead of storing documents and running queries against them, you store queries and test incoming documents against those queries. This is also called prospective search, document routing, or inverse search.
+
+**Use cases:**
+- Monitoring systems that alert on specific conditions
+- News aggregation with per-user keyword subscriptions
+- Content filtering pipelines
+- Real-time notifications (similar to Google Alerts)
+
+### Create a percolate table
+
+Percolate tables store rules (queries + optional filters) rather than documents:
+
+```sql
+CREATE TABLE alerts (title TEXT, priority INTEGER) type='pq';
+```
+
+### Add rules (stored queries)
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    -- Simple full-text rule
+    INSERT INTO alerts (query) VALUES ('@title server down');
+
+    -- Rule with attribute filter
+    INSERT INTO alerts (query, filters) VALUES
+        ('@title disk full', 'priority=1');
+
+    -- Rule with IN filter
+    INSERT INTO alerts (query, filters) VALUES
+        ('@title network error', 'priority IN (1, 2)');
+    ```
+  </Tab>
+  <Tab title="HTTP">
+    ```json
+    PUT /pq/alerts/doc/
+    {
+      "query": {
+        "match": { "title": "server down" }
+      }
+    }
+
+    PUT /pq/alerts/doc/
+    {
+      "query": {
+        "match": { "title": "disk full" }
+      },
+      "filters": "priority=1"
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Run a percolate query
+
+Test an incoming document against all stored rules:
+
+<Tabs>
+  <Tab title="SQL">
+    Single document (JSON):
+
+    ```sql
+    CALL PQ('alerts', '{"title": "critical server down event", "priority": 1}');
+    ```
+
+    Single document (plain text):
+
+    ```sql
+    CALL PQ('alerts', 'server down critical', 0 as docs_json);
+    ```
+
+    Multiple documents:
+
+    ```sql
+    CALL PQ('alerts',
+        ('{"title": "server down", "priority": 1}',
+         '{"title": "routine backup", "priority": 3}')
+    );
+    ```
+
+    Return matching document IDs with full query info:
+
+    ```sql
+    CALL PQ('alerts',
+        '{"title": "server down", "priority": 1}',
+        1 as docs, 1 as query
+    );
+    ```
+  </Tab>
+  <Tab title="HTTP">
+    ```json
+    POST /pq/alerts/search
+    {
+      "query": {
+        "percolate": {
+          "document": {
+            "title": "server down critical",
+            "priority": 1
+          }
+        }
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### CALL PQ options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `docs` | 0 | Return matched document IDs |
+| `docs_json` | 1 | Treat documents as JSON (0 for plain text) |
+| `query` | 0 | Return full rule info in results |
+| `verbose` | 0 | Extended SHOW META output |
+| `skip_bad_json` | 0 | Skip invalid JSON documents |
+
+<Tip>
+Percolate queries support distributed mode. Create a distributed percolate table pointing to multiple nodes to scale throughput when testing many documents per second.
+</Tip>
+
+</Accordion>
+
+<Accordion title="JOINs">
+
+Manticore Search supports JOIN operations to combine documents from two tables on a shared key.
+
+### Supported join types
+
+| Type | Behavior |
+|------|----------|
+| `INNER JOIN` | Returns only rows where the join condition matches in both tables |
+| `LEFT JOIN` | Returns all rows from the left table; nulls for unmatched right rows |
+
+### SQL JOIN syntax
+
+```sql
+SELECT
+    select_expr [, select_expr] ...
+FROM left_table
+{INNER | LEFT} JOIN right_table
+ON join_condition
+[WHERE ...]
+[ORDER BY ...]
+[LIMIT ...]
+```
+
+### Basic example
+
+```sql
+-- Orders joined with customer data
+SELECT
+    orders.id,
+    orders.amount,
+    customers.name,
+    customers.email
+FROM orders
+INNER JOIN customers
+ON orders.customer_id = customers.id
+WHERE orders.amount > 100
+ORDER BY orders.amount DESC
+LIMIT 20;
+```
+
+### Full-text search in JOINs
+
+`MATCH()` can target a specific table in a join using an optional second parameter:
+
+```sql
+-- Search in the right table
+SELECT *
+FROM table1
+LEFT JOIN table2
+ON table1.id = table2.id
+WHERE MATCH('search query', table2);
+```
+
+By default, `MATCH()` applies to the left (main) table.
+
+### Joining on JSON attributes
+
+When the join key is in a JSON attribute, explicitly declare its type:
+
+```sql
+-- Join on a string field in JSON
+SELECT * FROM orders
+INNER JOIN products
+ON orders.json_data.product_id = string(products.json_data.product_id);
+
+-- Join on an integer field in JSON
+SELECT * FROM orders
+INNER JOIN products
+ON orders.json_data.product_id = int(products.json_data.product_id);
+```
+
+### JSON API JOIN syntax
+
+```json
+POST /search
+{
+  "table": "orders",
+  "query": {
+    "match": { "*": "laptop" }
+  },
+  "join": [
+    {
+      "type": "inner",
+      "table": "products",
+      "query": {
+        "match": { "*": "sale" }
+      },
+      "on": [
+        {
+          "left": {
+            "table": "orders",
+            "field": "product_id"
+          },
+          "operator": "eq",
+          "right": {
+            "table": "products",
+            "field": "id"
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+<Note>
+Joins operate across local tables on the same node. Joining tables across distributed nodes is not supported.
+</Note>
+
+</Accordion>
+
+<Accordion title="Multi-queries">
+
+Multi-queries (query batches) send multiple search queries in a single network request, reducing round-trip overhead and enabling internal optimizations.
+
+### When to use multi-queries
+
+- Running the same full-text query with different sorting or grouping (e.g., faceted search)
+- Executing related queries that don't depend on each other's results
+- Reducing connection overhead in high-throughput applications
+
+### When not to use multi-queries
+
+- When query B depends on the results of query A
+- With `FACET` queries (not supported in multi-query batches)
+- With `fuzzy` option (not supported)
+
+### SQL multi-query
+
+Separate queries with a semicolon:
+
+```sql
+SELECT id, price FROM products WHERE MATCH('laptop') ORDER BY price DESC;
+SELECT id, price FROM products WHERE MATCH('laptop') ORDER BY price ASC
+```
+
+<Note>
+In the MySQL console client, the semicolon is treated as a delimiter by default and each query is sent separately. Use `DELIMITER _` to override this behavior so the batch is sent as a single request.
+</Note>
+
+### Internal optimizations
+
+**Common query optimization:** When multiple queries in a batch share the same full-text query and filters (but differ in sort/groupby), Manticore runs the full-text search only once and reuses results for all queries. This is the key optimization behind efficient faceted search.
+
+**Common subtree optimization:** Manticore identifies shared full-text sub-expressions across queries in a batch and caches partial results. For example:
+
+```sql
+SELECT * FROM articles WHERE MATCH('donald trump president');
+SELECT * FROM articles WHERE MATCH('donald trump obama mccain');
+SELECT * FROM articles WHERE MATCH('donald trump speech')
+```
+
+The `donald trump` subtree is computed once and cached for all three queries.
+
+### Limits
+
+The maximum number of queries per batch is controlled by the `max_batch_queries` server setting (default: 32).
+
+</Accordion>
+
+<Accordion title="Distributed searching">
+
+Distributed tables let Manticore split search workloads across multiple servers, improving query latency and throughput for large datasets (billions of documents, terabytes of text).
+
+### How it works
+
+A distributed table contains references to other local and remote tables — it stores no data itself.
+
+When Manticore receives a query against a distributed table:
+
+<Steps>
+  <Step title="Connect to remote agents">
+    Manticore connects to all configured remote searchd instances.
+  </Step>
+  <Step title="Send the query">
+    The query is sent to all remote agents simultaneously.
+  </Step>
+  <Step title="Search locally">
+    While remote agents are processing, Manticore searches local tables referenced in the distributed table.
+  </Step>
+  <Step title="Retrieve and merge results">
+    Remote results are collected, merged with local results, duplicates removed.
+  </Step>
+  <Step title="Return to client">
+    The merged result set is returned to the application.
+  </Step>
+</Steps>
+
+### Setup overview
+
+1. Deploy multiple Manticore instances on different servers
+2. Partition your dataset across instances
+3. Define a distributed table on one (or more) coordinator instances:
+
+```ini
+table my_distributed {
+    type = distributed
+    local = local_shard_1
+    agent = 192.168.1.2:9312:remote_shard_2
+    agent = 192.168.1.3:9312:remote_shard_3
+}
+```
+
+4. Route application queries to the distributed table
+
+### Transparent to applications
+
+Queries against distributed tables use the same SQL and HTTP API syntax as regular table queries. The application cannot tell whether it is querying a local or distributed table.
+
+```sql
+-- Works the same for local and distributed tables
+SELECT * FROM my_distributed WHERE MATCH('search query') LIMIT 20;
+```
+
+<Info>
+To scale writes (not just reads), consider using Manticore's replication features alongside distributed tables.
+</Info>
+
+</Accordion>
+
+<Accordion title="Query caching">
+
+Query cache stores compressed result sets in memory and serves subsequent identical (or compatible) queries from cache, avoiding redundant full-text searches.
+
+### How caching works
+
+After a full-text query completes — including filtering and ranking — Manticore stores the `{docid, weight}` pairs compressed in memory. Subsequent queries that match the cache key return results directly from cache.
+
+### Cache configuration
+
+Configure cache behavior in `searchd.conf` or change at runtime:
+
+```sql
+-- Set maximum cache RAM usage (bytes)
+SET GLOBAL qcache_max_bytes = 128000000;
+
+-- Set minimum query time to cache (ms) — queries faster than this are not cached
+SET GLOBAL qcache_thresh_msec = 3000;
+
+-- Set cache entry TTL (seconds)
+SET GLOBAL qcache_ttl_sec = 60;
+```
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `qcache_max_bytes` | 16 MB | Maximum RAM for cached results. Set to 0 to disable. |
+| `qcache_thresh_msec` | 3000 ms | Minimum query time to cache. Only slow queries get cached. |
+| `qcache_ttl_sec` | 60 s | How long results stay cached. |
+
+### Cache hit conditions
+
+A query hits the cache when all of these match:
+- Same table
+- Same `MATCH()` expression (byte-for-byte identical)
+- Same ranker (and ranker parameters)
+- Filters are a superset of the cached query's filters (extra filters can be added)
+
+### Cache invalidation
+
+Cache entries are invalidated on:
+- TTL expiration
+- Table rotation
+- `TRUNCATE` statement
+- `ATTACH` statement
+
+<Warning>
+Real-time table writes (INSERT/UPDATE/DELETE) do **not** invalidate cache entries. A cached query may return stale results until TTL expires.
+</Warning>
+
+### Inspect cache status
+
+```sql
+SHOW STATUS LIKE 'qcache%';
+```
+
+```
++-----------------------+----------+
+| Counter               | Value    |
++-----------------------+----------+
+| qcache_max_bytes      | 16777216 |
+| qcache_thresh_msec    | 3000     |
+| qcache_ttl_sec        | 60       |
+| qcache_cached_queries | 12       |
+| qcache_used_bytes     | 45920    |
+| qcache_hits           | 347      |
++-----------------------+----------+
+```
+
+</Accordion>
+
+<Accordion title="Sub-selects">
+
+Sub-selects wrap a `SELECT` query in an outer `SELECT` that applies additional sorting and limits. The outer select supports only `ORDER BY` and `LIMIT`.
+
+```sql
+SELECT * FROM (
+    SELECT ... ORDER BY inner_condition LIMIT X
+) ORDER BY outer_condition LIMIT Y
+```
+
+### Use case 1: two-stage ranking
+
+When you have an expensive ranking UDF and a cheap one, compute the expensive rank only for the top candidates from the cheap rank:
+
+```sql
+-- Without sub-select: slow_rank() computed for all 1000 matches
+SELECT id, slow_rank() AS slow, fast_rank() AS fast
+FROM articles
+WHERE MATCH('common query terms')
+ORDER BY fast DESC, slow DESC
+LIMIT 20
+OPTION max_matches=1000;
+
+-- With sub-select: slow_rank() computed only for top 100 by fast_rank()
+SELECT * FROM (
+    SELECT id, slow_rank() AS slow, fast_rank() AS fast
+    FROM articles
+    WHERE MATCH('common query terms')
+    ORDER BY fast DESC
+    LIMIT 100
+    OPTION max_matches=1000
+) ORDER BY slow DESC LIMIT 20;
+```
+
+### Use case 2: reduce distributed traffic
+
+When querying a distributed table with many nodes, limit per-node results to reduce network traffic and master computation:
+
+```sql
+-- Without sub-select: 20 nodes × 50K docs = 1M docs transferred
+SELECT * FROM my_dist_index
+WHERE some_conditions
+LIMIT 50000;
+
+-- With sub-select: 20 nodes × 10K docs = 200K docs transferred
+SELECT * FROM (
+    SELECT * FROM my_dist_index
+    WHERE some_conditions
+    LIMIT 10000
+) ORDER BY some_attr LIMIT 50000;
+```
+
+In the sub-select version, each node receives only the inner query and returns its top 10K results. The master re-ranks and returns the final top 50K from the 200K received.
+
+</Accordion>
+
+<Accordion title="Cost-based optimizer">
+
+The cost-based optimizer (CBO) automatically selects the most efficient query execution strategy for fullscan and full-text queries with attribute filters. You do not need to configure it — it makes decisions automatically based on table statistics.
+
+### What the CBO optimizes
+
+For fullscan queries, the CBO chooses among:
+
+| Strategy | When used | Description |
+|----------|-----------|-------------|
+| Plain scan | Fallback | Checks every document against the filter |
+| Docid index | Filter on `id` | Fast lookup using `.spt` secondary index |
+| Columnar scan | Columnar attributes | Vectorized scan, heavily optimized |
+| Secondary index | All attributes except JSON | Uses PGM index + inverted index to find matching row IDs |
+
+For full-text queries with attribute filters, the CBO also chooses between:
+- Run full-text search first, apply filters to results
+- Evaluate filters first using secondary/docid indexes, inject row IDs into the full-text tree
+
+### Statistics the CBO uses
+
+- Data distribution histograms (stored in `.sphi` files, generated at index time)
+- PGM index statistics for merge algorithm selection
+- Columnar encoding statistics for decompression cost estimation
+- Full-text dictionary for term frequency estimation
+
+### Override with query hints
+
+You can override the CBO's decision using query hints:
+
+```sql
+-- Force use of secondary index on 'price'
+SELECT * FROM products WHERE price > 100
+/*+ SecondaryIndex(price) */;
+
+-- Disable secondary index on 'price', force columnar scan
+SELECT * FROM products WHERE price > 100
+/*+ NO_SecondaryIndex(price) */;
+
+-- Force docid index
+SELECT * FROM products WHERE id IN (1, 2, 3)
+/*+ DocidIndex(id) */;
+
+-- Force columnar scan on a specific attribute
+SELECT * FROM products WHERE price > 100
+/*+ ColumnarScan(price) */;
+```
+
+<Note>
+The CBO considers multithreaded execution when `pseudo_sharding` is enabled and may prefer parallel execution strategies that reduce latency, even if they use more CPU overall.
+</Note>
+
+</Accordion>
+
+</AccordionGroup>

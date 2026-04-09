@@ -1,0 +1,239 @@
+---
+title: "Python client"
+description: "Install, connect, and run full CRUD operations with the official Manticore Search Python client — synchronous and asyncio variants."
+---
+
+The Python client wraps the Manticore HTTP JSON API and is available in two flavours:
+
+- **`manticoresearch`** — standard synchronous client
+- **`manticoresearch-async`** — asyncio-compatible client for use with `async`/`await`
+
+**GitHub:** [manticoresoftware/manticoresearch-python](https://github.com/manticoresoftware/manticoresearch-python)
+
+## Getting started
+
+<Steps>
+  <Step title="Install the package">
+    <Tabs>
+      <Tab title="Synchronous">
+        ```bash
+        pip install manticoresearch
+        ```
+      </Tab>
+      <Tab title="Asyncio">
+        ```bash
+        pip install manticoresearch-async
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Connect to Manticore">
+    Create a `Configuration` pointing at the Manticore HTTP endpoint (port `9308` by default), then instantiate the API classes:
+
+    <Tabs>
+      <Tab title="Synchronous">
+        ```python
+        import manticoresearch
+
+        config = manticoresearch.Configuration(host="http://127.0.0.1:9308")
+        client = manticoresearch.ApiClient(config)
+
+        indexApi  = manticoresearch.IndexApi(client)
+        searchApi = manticoresearch.SearchApi(client)
+        utilsApi  = manticoresearch.UtilsApi(client)
+        ```
+      </Tab>
+      <Tab title="Asyncio">
+        ```python
+        import manticoresearch
+
+        config = manticoresearch.Configuration(host="http://127.0.0.1:9308")
+
+        async with manticoresearch.ApiClient(config) as client:
+            indexApi  = manticoresearch.IndexApi(client)
+            searchApi = manticoresearch.SearchApi(client)
+            utilsApi  = manticoresearch.UtilsApi(client)
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Create a table">
+    Use `UtilsApi.sql()` to run DDL statements over HTTP:
+
+    <Tabs>
+      <Tab title="Synchronous">
+        ```python
+        utilsApi.sql("create table products(title text, price float) morphology='stem_en'")
+        ```
+      </Tab>
+      <Tab title="Asyncio">
+        ```python
+        await utilsApi.sql("create table products(title text, price float) morphology='stem_en'")
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Insert documents">
+    <Tabs>
+      <Tab title="Synchronous">
+        ```python
+        indexApi.insert({"table": "products", "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}})
+        indexApi.insert({"table": "products", "doc": {"title": "microfiber sheet set",      "price": 19.99}})
+        indexApi.insert({"table": "products", "doc": {"title": "Pet Hair Remover Glove",     "price":  7.99}})
+        ```
+      </Tab>
+      <Tab title="Asyncio">
+        ```python
+        await indexApi.insert({"table": "products", "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}})
+        await indexApi.insert({"table": "products", "doc": {"title": "microfiber sheet set",      "price": 19.99}})
+        await indexApi.insert({"table": "products", "doc": {"title": "Pet Hair Remover Glove",     "price":  7.99}})
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Search with highlighting">
+    <Tabs>
+      <Tab title="Synchronous">
+        ```python
+        result = searchApi.search({
+            "table":     "products",
+            "query":     {"query_string": "@title remove hair"},
+            "highlight": {"fields": ["title"]},
+        })
+        print(result)
+        ```
+      </Tab>
+      <Tab title="Asyncio">
+        ```python
+        result = await searchApi.search({
+            "table":     "products",
+            "query":     {"query_string": "@title remove hair"},
+            "highlight": {"fields": ["title"]},
+        })
+        print(result)
+        ```
+      </Tab>
+    </Tabs>
+
+    Example response:
+
+    ```python
+    {'hits': {'hits': [{'_id': '1513686608316989452',
+                        '_score': 1680,
+                        '_source': {'title': 'Pet Hair Remover Glove', 'price': 7.99},
+                        'highlight': {'title': ['Pet <b>Hair Remover</b> Glove']}}],
+              'total': 1},
+     'profile': None,
+     'timed_out': False,
+     'took': 0}
+    ```
+  </Step>
+</Steps>
+
+## Full CRUD example
+
+<Tabs>
+  <Tab title="Synchronous">
+    ```python
+    import manticoresearch
+
+    config = manticoresearch.Configuration(host="http://127.0.0.1:9308")
+    client = manticoresearch.ApiClient(config)
+
+    indexApi  = manticoresearch.IndexApi(client)
+    searchApi = manticoresearch.SearchApi(client)
+    utilsApi  = manticoresearch.UtilsApi(client)
+
+    # Create table
+    utilsApi.sql("create table products(title text, price float) morphology='stem_en'")
+
+    # Insert documents
+    indexApi.insert({"table": "products", "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}})
+    indexApi.insert({"table": "products", "doc": {"title": "microfiber sheet set",      "price": 19.99}})
+    indexApi.insert({"table": "products", "doc": {"title": "Pet Hair Remover Glove",     "price":  7.99}})
+
+    # Search
+    searchApi.search({
+        "table":     "products",
+        "query":     {"query_string": "@title remove hair"},
+        "highlight": {"fields": ["title"]},
+    })
+
+    # Update
+    indexApi.update({"table": "products", "id": 1513686608316989452, "doc": {"price": 18.5}})
+
+    # Delete by range
+    indexApi.delete({"table": "products", "query": {"range": {"price": {"lte": 10}}}})
+    ```
+  </Tab>
+  <Tab title="Asyncio">
+    ```python
+    import asyncio
+    import manticoresearch
+
+    async def main():
+        config = manticoresearch.Configuration(host="http://127.0.0.1:9308")
+
+        async with manticoresearch.ApiClient(config) as client:
+            indexApi  = manticoresearch.IndexApi(client)
+            searchApi = manticoresearch.SearchApi(client)
+            utilsApi  = manticoresearch.UtilsApi(client)
+
+            # Create table
+            await utilsApi.sql("create table products(title text, price float) morphology='stem_en'")
+
+            # Insert documents
+            await indexApi.insert({"table": "products", "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}})
+            await indexApi.insert({"table": "products", "doc": {"title": "microfiber sheet set",      "price": 19.99}})
+            await indexApi.insert({"table": "products", "doc": {"title": "Pet Hair Remover Glove",     "price":  7.99}})
+
+            # Search
+            result = await searchApi.search({
+                "table":     "products",
+                "query":     {"query_string": "@title remove hair"},
+                "highlight": {"fields": ["title"]},
+            })
+            print(result)
+
+            # Update
+            await indexApi.update({"table": "products", "id": 1513686608316989452, "doc": {"price": 18.5}})
+
+            # Delete by range
+            await indexApi.delete({"table": "products", "query": {"range": {"price": {"lte": 10}}}})
+
+    asyncio.run(main())
+    ```
+  </Tab>
+</Tabs>
+
+## API classes
+
+### IndexApi
+
+| Method | Description |
+|---|---|
+| `insert(body)` | Insert a single document |
+| `update(body)` | Update an existing document by ID |
+| `delete(body)` | Delete documents by ID or query |
+| `bulk(body)` | Bulk insert/update/delete in one request |
+| `replace(body)` | Insert or replace a document |
+
+### SearchApi
+
+| Method | Description |
+|---|---|
+| `search(body)` | Full-text and attribute search |
+
+### UtilsApi
+
+| Method | Description |
+|---|---|
+| `sql(query, raw_response=False)` | Execute any SQL statement over HTTP |
+
+<Tip>
+Use `UtilsApi.sql()` for DDL operations like `CREATE TABLE` and `DROP TABLE`, since the JSON API has no dedicated DDL endpoints.
+</Tip>

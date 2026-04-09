@@ -1,0 +1,418 @@
+---
+title: "CREATE, ALTER & DROP"
+description: "Reference for CREATE TABLE, ALTER TABLE, DROP TABLE, and TRUNCATE TABLE statements in Manticore Search, covering all table types and schema options."
+---
+
+## Overview
+
+Schema management in Manticore Search is performed in **RT mode** (the default when `data_dir` is set in the configuration). All `CREATE`, `ALTER`, and `DROP` commands operate on the live server without needing a configuration file change.
+
+| Table type | Description |
+|-----------|-------------|
+| `rt` | Real-time table — supports live writes, immediately searchable |
+| `plain` | Static table built by the `indexer` tool (read-only at runtime) |
+| `distributed` | Proxy table that fans out queries to local and/or remote tables |
+| `percolate` (pq) | Stores queries and matches incoming documents against them |
+| `template` | Schema-only table used as a source for `CREATE TABLE LIKE` |
+
+---
+
+## CREATE TABLE
+
+### General syntax
+
+```sql
+CREATE TABLE [IF NOT EXISTS] table_name
+(
+    field_name field_type [field_options] [, ...]
+)
+[table_option = value [, ...]]
+```
+
+### Field and attribute types
+
+| Type keyword | Description |
+|-------------|-------------|
+| `text` / `text indexed stored` | Full-text indexed field with stored original value |
+| `text indexed` | Full-text indexed only (no docstore storage) |
+| `text attribute` | String attribute (not indexed for full-text) |
+| `string` | Alias for `text attribute` |
+| `int` / `integer` / `uint` | 32-bit unsigned integer |
+| `bigint` | 64-bit signed integer |
+| `float` | Single-precision float |
+| `bool` | Boolean (0 or 1) |
+| `multi` / `mva` | Multi-value unsigned integer array |
+| `multi64` / `mva64` | Multi-value 64-bit integer array |
+| `json` | JSON object |
+| `timestamp` | Unix timestamp (stored as 32-bit uint) |
+| `float_vector` | Vector of floats for KNN search |
+
+### Table-level NLP options
+
+| Option | Description |
+|--------|-------------|
+| `morphology` | Stemmer/lemmatizer: `stem_en`, `stem_ru`, `lemmatize_en`, `icu_chinese`, etc. |
+| `stopwords` | Path to stopwords file |
+| `stopwords_list` | Inline stopwords: `'word1; word2'` |
+| `charset_table` | Character mapping table |
+| `min_word_len` | Minimum word length to index |
+| `min_prefix_len` | Minimum prefix length for prefix wildcards |
+| `min_infix_len` | Minimum infix length for infix wildcards |
+| `expand_keywords` | Auto-expand keywords with wildcards/exact forms |
+| `wordforms` | Path to wordforms file |
+| `exceptions` | Path to exceptions file |
+| `html_strip` | Strip HTML from indexed text (`0`/`1`) |
+| `index_exact_words` | Index exact (unstemmed) forms (`0`/`1`) |
+| `rt_mem_limit` | RAM chunk size before flushing to disk |
+
+---
+
+## Creating a real-time table
+
+Real-time tables support immediate inserts, updates, and deletes.
+
+```sql
+CREATE TABLE products (
+    title     text indexed stored,
+    price     float,
+    in_stock  bool,
+    tags      multi,
+    meta      json
+)
+morphology='stem_en'
+min_word_len=2;
+```
+
+```sql
+CREATE TABLE IF NOT EXISTS articles (
+    title    text indexed stored,
+    body     text indexed stored,
+    author   string,
+    pub_date timestamp,
+    views    int,
+    rating   float
+)
+morphology='lemmatize_en'
+stopwords='/etc/manticore/stopwords/en.txt'
+min_infix_len=3
+expand_keywords=1;
+```
+
+### With columnar storage
+
+Add `engine='columnar'` to store an attribute in columnar format (better for aggregations on high-cardinality fields):
+
+```sql
+CREATE TABLE logs (
+    message   text indexed stored,
+    level     string engine='columnar',
+    ts        timestamp engine='columnar',
+    user_id   bigint engine='columnar'
+);
+```
+
+### With KNN vector field
+
+```sql
+CREATE TABLE images (
+    title       text indexed stored,
+    embedding   float_vector
+                KNN_TYPE='hnsw'
+                KNN_DIMS=128
+                HNSW_SIMILARITY='cosine'
+);
+```
+
+### CREATE TABLE LIKE
+
+Copy the schema (and optionally data) from an existing table:
+
+```sql
+-- schema only
+CREATE TABLE products_backup LIKE products;
+
+-- schema + data
+CREATE TABLE products_archive LIKE products WITH DATA;
+```
+
+---
+
+## Creating a distributed table
+
+A distributed table fans out queries to local and/or remote tables. It does not store data itself.
+
+```sql
+CREATE TABLE dist_products
+TYPE='distributed'
+local='products_shard1'
+local='products_shard2'
+agent='10.0.0.2:9312:products_remote';
+```
+
+```sql
+-- distributed with agent options
+CREATE TABLE dist_logs
+TYPE='distributed'
+local='logs_2024'
+agent='10.0.0.3:9312:logs_archive'
+agent_connect_timeout=500
+agent_query_timeout=3000;
+```
+
+---
+
+## Creating a percolate table
+
+A percolate table stores queries and matches them against incoming documents.
+
+```sql
+CREATE TABLE pq_alerts
+TYPE='percolate'
+(
+    title  text,
+    gid    int
+);
+```
+
+---
+
+## Creating a plain table (config-based)
+
+Plain tables are defined in the Manticore configuration file and built with the `indexer` tool. They are not created via SQL in RT mode.
+
+```ini
+# manticore.conf
+source src_products {
+    type = mysql
+    sql_host = localhost
+    sql_user = root
+    sql_pass = secret
+    sql_db   = shop
+    sql_query = SELECT id, title, price, category_id FROM products
+    sql_attr_uint = category_id
+    sql_attr_float = price
+}
+
+index products_plain {
+    source = src_products
+    path   = /var/lib/manticore/products_plain
+    morphology = stem_en
+}
+```
+
+```bash
+indexer --all --rotate
+```
+
+---
+
+## ALTER TABLE
+
+`ALTER TABLE` modifies the schema or settings of an existing RT table. Distributed tables, tables without attributes, and the `id` column cannot be altered.
+
+<Warning>
+Back up your table files before running `ALTER` to protect against data loss from unexpected interruptions.
+</Warning>
+
+### Add a column
+
+```sql
+ALTER TABLE products ADD COLUMN discount float;
+ALTER TABLE products ADD COLUMN tags multi;
+ALTER TABLE products ADD COLUMN info json;
+ALTER TABLE products ADD COLUMN body text indexed;
+```
+
+```sql
+-- add as columnar
+ALTER TABLE products ADD COLUMN score float engine='columnar';
+```
+
+### Drop a column
+
+```sql
+ALTER TABLE products DROP COLUMN discount;
+```
+
+When a field is both a full-text index and a string attribute, the first `ALTER DROP` removes the attribute, and the second removes the full-text index.
+
+### Expand int to bigint
+
+```sql
+ALTER TABLE products MODIFY COLUMN views bigint;
+```
+
+### Change full-text settings
+
+Changes affect new documents only; existing documents retain the old tokenization.
+
+```sql
+ALTER TABLE articles charset_table='a,b,c,d';
+ALTER TABLE articles morphology='stem_en,stem_ru';
+```
+
+### Rename a table
+
+Requires Manticore Buddy.
+
+```sql
+ALTER TABLE products RENAME products_v2;
+```
+
+### Rebuild secondary indexes
+
+Run after a secondary index is disabled (e.g., after updates):
+
+```sql
+ALTER TABLE products REBUILD SECONDARY;
+```
+
+### Rebuild KNN index
+
+```sql
+ALTER TABLE images REBUILD KNN;
+```
+
+### Update distributed table members
+
+Requires Manticore Buddy.
+
+```sql
+ALTER TABLE dist_products
+    local='shard1'
+    local='shard2'
+    agent='10.0.0.5:9312:shard3_remote';
+```
+
+### Reconfigure (plain mode)
+
+Apply updated configuration-file settings to new documents:
+
+```sql
+ALTER TABLE products_plain RECONFIGURE;
+```
+
+---
+
+## DROP TABLE
+
+Deletes a table and all its associated files. Only possible in RT mode.
+
+```sql
+DROP TABLE products;
+
+-- safe drop (no error if table doesn't exist)
+DROP TABLE IF EXISTS products;
+```
+
+<Warning>
+`DROP TABLE` is irreversible. All data and index files are permanently removed.
+</Warning>
+
+---
+
+## TRUNCATE TABLE
+
+Removes all documents from a table while preserving its schema. Much faster than `DELETE FROM` without a `WHERE` clause.
+
+```sql
+TRUNCATE TABLE products;
+
+-- also reset tokenization cache
+TRUNCATE TABLE products WITH RECONFIGURE;
+```
+
+---
+
+## CREATE CLUSTER / DROP CLUSTER (replication)
+
+Set up Galera-based replication clusters for RT tables.
+
+```sql
+-- create a new cluster
+CREATE CLUSTER my_cluster;
+
+-- join an existing cluster
+JOIN CLUSTER my_cluster AT '10.0.0.2:9312';
+
+-- add a table to a cluster
+ALTER CLUSTER my_cluster ADD products;
+
+-- remove a table from a cluster
+ALTER CLUSTER my_cluster DROP products;
+
+-- delete the cluster
+DELETE CLUSTER my_cluster;
+```
+
+When writing to a clustered table, prefix the table name with the cluster name:
+
+```sql
+INSERT INTO my_cluster:products (title, price) VALUES ('Widget', 9.99);
+UPDATE my_cluster:products SET price = 12.00 WHERE id = 1;
+DELETE FROM my_cluster:products WHERE id = 1;
+```
+
+---
+
+## Complete schema examples
+
+### E-commerce product catalog
+
+```sql
+CREATE TABLE products (
+    title        text indexed stored,
+    description  text indexed stored,
+    brand        string,
+    price        float,
+    in_stock     bool,
+    category_id  int,
+    tag_ids      multi,
+    attributes   json,
+    created_at   timestamp
+)
+morphology='stem_en'
+min_word_len=2
+min_infix_len=3
+expand_keywords=1
+rt_mem_limit='256M';
+```
+
+### Log aggregation table
+
+```sql
+CREATE TABLE access_logs (
+    message      text indexed,
+    level        string engine='columnar',
+    service      string engine='columnar',
+    ts           timestamp engine='columnar',
+    duration_ms  int engine='columnar',
+    user_id      bigint engine='columnar',
+    extra        json
+)
+min_word_len=1;
+```
+
+### Distributed search cluster
+
+```sql
+CREATE TABLE search_cluster
+TYPE='distributed'
+local='products_shard0'
+local='products_shard1'
+agent='replica1.internal:9312:products_shard0,products_shard1'
+agent='replica2.internal:9312:products_shard0,products_shard1'
+agent_query_timeout=5000;
+```
+
+### Percolate alert table
+
+```sql
+CREATE TABLE price_alerts
+TYPE='percolate'
+(
+    title     text,
+    price     float,
+    sku       string
+);
+```

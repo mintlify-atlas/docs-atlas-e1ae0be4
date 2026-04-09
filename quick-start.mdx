@@ -1,0 +1,506 @@
+---
+title: "Quick Start"
+description: "Get Manticore Search installed, connected, and running your first queries in minutes."
+---
+
+This guide walks you through installing Manticore, connecting to it, creating a table, inserting documents, and running searches — all in five steps.
+
+<Steps>
+
+<Step title="Install and start Manticore">
+
+Choose your platform:
+
+<Tabs>
+  <Tab title="Docker">
+    The fastest way to get started:
+
+    ```bash
+    docker pull manticoresearch/manticore
+    docker run --name manticore -p9306:9306 -p9308:9308 -p9312:9312 -d manticoresearch/manticore
+    ```
+
+    For persistent data in production, mount a data directory:
+
+    ```bash
+    docker run --name manticore \
+      -v $(pwd)/data:/var/lib/manticore \
+      -p 127.0.0.1:9306:9306 \
+      -p 127.0.0.1:9308:9308 \
+      -d manticoresearch/manticore
+    ```
+
+    <Note>
+      The production-mode Docker run enables Manticore Columnar Library and Manticore Buddy automatically, and uses `./data/` as the data directory.
+    </Note>
+  </Tab>
+  <Tab title="Ubuntu / Debian">
+    ```bash
+    wget https://repo.manticoresearch.com/manticore-repo.noarch.deb
+    sudo dpkg -i manticore-repo.noarch.deb
+    sudo apt update
+    sudo apt install manticore manticore-columnar-lib
+    sudo systemctl start manticore
+    ```
+  </Tab>
+  <Tab title="CentOS / RHEL">
+    ```bash
+    sudo yum install https://repo.manticoresearch.com/manticore-repo.noarch.rpm
+    sudo yum install manticore manticore-columnar-lib
+    sudo systemctl start manticore
+    ```
+  </Tab>
+  <Tab title="macOS">
+    ```bash
+    brew install manticoresoftware/tap/manticoresearch manticoresoftware/tap/manticore-extra
+    brew services start manticoresearch
+    ```
+  </Tab>
+  <Tab title="Windows">
+    The recommended method on Windows is via WSL2 (Windows Subsystem for Linux), which supports replication and does not require Docker:
+
+    1. Enable WSL2 following the [official Microsoft guide](https://docs.microsoft.com/en-us/windows/wsl/install).
+    2. Inside WSL2, follow the Ubuntu/Debian installation steps above.
+
+    Alternatively, install native Windows binaries:
+
+    1. Install Docker Desktop and start it.
+    2. Download and run the Manticore installer from [manticoresearch.com/install](https://manticoresearch.com/install/).
+    3. Choose an install directory, select all components, and complete the installer.
+    4. Start Manticore from the Services snap-in of the Microsoft Management Console.
+
+    <Warning>
+      Native Windows binaries do not support replication. Use WSL2 if you need replication.
+    </Warning>
+  </Tab>
+</Tabs>
+
+</Step>
+
+<Step title="Connect to Manticore">
+
+Manticore listens on three ports by default:
+
+| Port | Protocol | Usage |
+|------|----------|-------|
+| 9306 | MySQL | MySQL clients and CLI |
+| 9308 | HTTP/HTTPS | JSON API, HTTP clients |
+| 9312 | Binary API | Manticore nodes and binary clients |
+
+<Tabs>
+  <Tab title="MySQL CLI">
+    ```bash
+    mysql -h0 -P9306
+    ```
+  </Tab>
+  <Tab title="HTTP / curl">
+    HTTP is stateless — no connection phase is needed. Send requests directly:
+
+    ```bash
+    curl -s "http://localhost:9308/search"
+    ```
+  </Tab>
+  <Tab title="PHP">
+    ```php
+    require_once __DIR__ . '/vendor/autoload.php';
+    $config = ['host' => '127.0.0.1', 'port' => 9308];
+    $client = new \Manticoresearch\Client($config);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    import manticoresearch
+    config = manticoresearch.Configuration(
+        host = "http://127.0.0.1:9308"
+    )
+    client = manticoresearch.ApiClient(config)
+    indexApi = manticoresearch.IndexApi(client)
+    searchApi = manticoresearch.SearchApi(client)
+    utilsApi = manticoresearch.UtilsApi(client)
+    ```
+  </Tab>
+  <Tab title="JavaScript">
+    ```javascript
+    var Manticoresearch = require('manticoresearch');
+    var client = new Manticoresearch.ApiClient();
+    client.basePath = "http://127.0.0.1:9308";
+    indexApi = new Manticoresearch.IndexApi(client);
+    searchApi = new Manticoresearch.SearchApi(client);
+    utilsApi = new Manticoresearch.UtilsApi(client);
+    ```
+  </Tab>
+</Tabs>
+
+</Step>
+
+<Step title="Create a table">
+
+Create a `products` table with a full-text `title` field and a `price` float attribute. The `morphology='stem_en'` option enables English stemming so searches match word variants automatically.
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    create table products(title text, price float) morphology='stem_en';
+    ```
+
+    Expected response:
+
+    ```sql
+    Query OK, 0 rows affected (0.02 sec)
+    ```
+  </Tab>
+  <Tab title="HTTP / JSON">
+    ```bash
+    POST /cli -d "create table products(title text, price float) morphology='stem_en'"
+    ```
+
+    Expected response:
+
+    ```json
+    {
+      "total": 0,
+      "error": "",
+      "warning": ""
+    }
+    ```
+  </Tab>
+  <Tab title="PHP">
+    ```php
+    $index = new \Manticoresearch\Index($client);
+    $index->setName('products');
+    $index->create([
+        'title' => ['type' => 'text'],
+        'price' => ['type' => 'float'],
+    ], ['morphology' => 'stem_en']);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    utilsApi.sql("create table products(title text, price float) morphology='stem_en'")
+    ```
+  </Tab>
+  <Tab title="JavaScript">
+    ```javascript
+    res = await utilsApi.sql("create table products(title text, price float) morphology='stem_en'");
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+  You can skip explicit table creation — Manticore supports [auto schema](https://manual.manticoresearch.com/Data_creation_and_modification/Adding_documents_to_a_table/Adding_documents_to_a_real-time_table#Auto-schema), which infers the schema from the first inserted document.
+</Tip>
+
+</Step>
+
+<Step title="Insert documents">
+
+Add a few products to the table:
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    insert into products(title, price)
+    values
+      ('Crossbody Bag with Tassel', 19.85),
+      ('microfiber sheet set', 19.99),
+      ('Pet Hair Remover Glove', 7.99);
+    ```
+
+    Expected response:
+
+    ```sql
+    Query OK, 3 rows affected (0.01 sec)
+    ```
+  </Tab>
+  <Tab title="HTTP / JSON">
+    Omit `id` or set `"id": 0` to let Manticore assign IDs automatically:
+
+    ```json
+    POST /insert
+    {
+      "table": "products",
+      "doc": { "title": "Crossbody Bag with Tassel", "price": 19.85 }
+    }
+    ```
+
+    ```json
+    POST /insert
+    {
+      "table": "products",
+      "doc": { "title": "microfiber sheet set", "price": 19.99 }
+    }
+    ```
+
+    ```json
+    POST /insert
+    {
+      "table": "products",
+      "doc": { "title": "Pet Hair Remover Glove", "price": 7.99 }
+    }
+    ```
+
+    Each call returns:
+
+    ```json
+    {
+      "table": "products",
+      "_id": 0,
+      "created": true,
+      "result": "created",
+      "status": 201
+    }
+    ```
+  </Tab>
+  <Tab title="PHP">
+    ```php
+    $index->addDocuments([
+        ['title' => 'Crossbody Bag with Tassel', 'price' => 19.85],
+        ['title' => 'microfiber sheet set',      'price' => 19.99],
+        ['title' => 'Pet Hair Remover Glove',    'price' => 7.99],
+    ]);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    indexApi.insert({"table": "products", "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}})
+    indexApi.insert({"table": "products", "doc": {"title": "microfiber sheet set",      "price": 19.99}})
+    indexApi.insert({"table": "products", "doc": {"title": "Pet Hair Remover Glove",    "price": 7.99}})
+    ```
+  </Tab>
+  <Tab title="JavaScript">
+    ```javascript
+    await indexApi.insert({"table": "products", "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}});
+    await indexApi.insert({"table": "products", "doc": {"title": "microfiber sheet set",      "price": 19.99}});
+    await indexApi.insert({"table": "products", "doc": {"title": "Pet Hair Remover Glove",    "price": 7.99}});
+    ```
+  </Tab>
+</Tabs>
+
+</Step>
+
+<Step title="Search, update, and delete">
+
+### Search with highlighting
+
+Search for `'remove hair'`. Because English stemming is enabled, Manticore matches "remover" from the query term "remove" and highlights the match:
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    select id, highlight(), price from products where match('remove hair');
+    ```
+
+    Response:
+
+    ```sql
+    +---------------------+-------------------------------+----------+
+    | id                  | highlight()                   | price    |
+    +---------------------+-------------------------------+----------+
+    | 1513686608316989452 | Pet <b>Hair Remover</b> Glove | 7.990000 |
+    +---------------------+-------------------------------+----------+
+    1 row in set (0.00 sec)
+    ```
+  </Tab>
+  <Tab title="HTTP / JSON">
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": { "match": { "title": "remove hair" } },
+      "highlight": { "fields": ["title"] }
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "took": 0,
+      "timed_out": false,
+      "hits": {
+        "total": 1,
+        "hits": [
+          {
+            "_id": 1513686608316989452,
+            "_score": 1680,
+            "_source": { "price": 7.99, "title": "Pet Hair Remover Glove" },
+            "highlight": { "title": ["Pet <b>Hair Remover</b> Glove"] }
+          }
+        ]
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="PHP">
+    ```php
+    $result = $index->search('@title remove hair')->highlight(['title'])->get();
+    foreach ($result as $doc) {
+        echo "ID: "    . $doc->getId()    . "\n";
+        echo "Score: " . $doc->getScore() . "\n";
+        print_r($doc->getData());
+        print_r($doc->getHighlight());
+    }
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    searchApi.search({
+        "table": "products",
+        "query": {"query_string": "@title remove hair"},
+        "highlight": {"fields": ["title"]}
+    })
+    ```
+  </Tab>
+  <Tab title="JavaScript">
+    ```javascript
+    res = await searchApi.search({
+        "table": "products",
+        "query": {"query_string": "@title remove hair"},
+        "highlight": {"fields": ["title"]}
+    });
+    ```
+  </Tab>
+</Tabs>
+
+### Update a document
+
+Update the price for a specific document by ID:
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    update products set price=18.5 where id = 1513686608316989452;
+    ```
+
+    Response:
+
+    ```sql
+    Query OK, 1 row affected (0.00 sec)
+    ```
+  </Tab>
+  <Tab title="HTTP / JSON">
+    ```json
+    POST /update
+    {
+      "table": "products",
+      "id": 1513686608316989452,
+      "doc": { "price": 18.5 }
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "table": "products",
+      "_id": 1513686608316989452,
+      "result": "updated"
+    }
+    ```
+  </Tab>
+  <Tab title="PHP">
+    ```php
+    $client->update([
+        'body' => [
+            'table' => 'products',
+            'id'    => 1513686608316989452,
+            'doc'   => ['price' => 18.5],
+        ]
+    ]);
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    indexApi.update({
+        "table": "products",
+        "id": 1513686608316989452,
+        "doc": {"price": 18.5}
+    })
+    ```
+  </Tab>
+  <Tab title="JavaScript">
+    ```javascript
+    await indexApi.update({
+        "table": "products",
+        "id": 1513686608316989452,
+        "doc": {"price": 18.5}
+    });
+    ```
+  </Tab>
+</Tabs>
+
+### Delete documents
+
+Delete all documents with a price below 10:
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    delete from products where price < 10;
+    ```
+
+    Response:
+
+    ```sql
+    Query OK, 1 row affected (0.00 sec)
+    ```
+  </Tab>
+  <Tab title="HTTP / JSON">
+    ```json
+    POST /delete
+    {
+      "table": "products",
+      "query": {
+        "range": {
+          "price": { "lte": 10 }
+        }
+      }
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "table": "products",
+      "deleted": 1
+    }
+    ```
+  </Tab>
+  <Tab title="PHP">
+    ```php
+    $index->deleteDocuments(new \Manticoresearch\Query\Range('price', ['lte' => 10]));
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    indexApi.delete({
+        "table": "products",
+        "query": {"range": {"price": {"lte": 10}}}
+    })
+    ```
+  </Tab>
+  <Tab title="JavaScript">
+    ```javascript
+    await indexApi.delete({
+        "table": "products",
+        "query": {"range": {"price": {"lte": 10}}}
+    });
+    ```
+  </Tab>
+</Tabs>
+
+</Step>
+
+</Steps>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Detailed installation instructions for every platform, including package manager commands and service setup.
+  </Card>
+  <Card title="Interactive courses" icon="graduation-cap" href="https://play.manticoresearch.com/">
+    Free hands-on courses covering real-time tables, faceted search, geo search, replication, and more.
+  </Card>
+</CardGroup>

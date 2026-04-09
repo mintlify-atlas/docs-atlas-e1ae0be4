@@ -1,0 +1,513 @@
+---
+title: "Grafana & Kibana"
+description: "Visualize Manticore Search data with Grafana (MySQL connector or Prometheus), Kibana (Elasticsearch-compatible API), Apache Superset, and DBeaver."
+---
+
+Manticore exposes two connection points for visualization and database tools:
+
+- **MySQL protocol** on port `9306` — used by Grafana's MySQL connector, Apache Superset, DBeaver, and any MySQL client
+- **Elasticsearch-compatible HTTP API** on port `9308` — used by Kibana
+
+<Tabs>
+  <Tab title="Grafana">
+
+## Grafana
+
+[Grafana](https://grafana.com/) integrates with Manticore in two ways:
+
+1. **Performance monitoring** — Use the prebuilt Prometheus-based dashboard to track `searchd` health, latency, and resource usage.
+2. **Data visualization** — Connect via the MySQL data source to query and display your indexed data.
+
+Supported Grafana versions: **10.0–12.4**.
+
+---
+
+### Option 1: Monitor Manticore with Prometheus and Grafana
+
+Manticore provides a prebuilt Grafana dashboard and Prometheus alerting rules in the [manticoresoftware/grafana-dashboard](https://github.com/manticoresoftware/grafana-dashboard) repository.
+
+#### Quick start with Docker
+
+Run the all-in-one Docker image (includes Grafana and Prometheus preconfigured for Manticore):
+
+```bash
+docker run -e MANTICORE_TARGETS=localhost:9308 \
+  -p 127.0.0.1:3000:3000 \
+  manticoresearch/dashboard:latest
+```
+
+`MANTICORE_TARGETS` is a comma-separated list of Manticore HTTP endpoints (`host:port`). Grafana will be available at `http://localhost:3000`.
+
+#### Import the dashboard into an existing Grafana instance
+
+<Steps>
+  <Step title="Download the dashboard JSON">
+
+Get the dashboard JSON from the repository:
+
+```
+https://raw.githubusercontent.com/manticoresoftware/grafana-dashboard/refs/heads/main/grafana/dashboards/manticore-dashboard.json
+```
+
+  </Step>
+  <Step title="Import in Grafana">
+
+In Grafana, go to **Dashboards → New → Import**, then upload the JSON file or paste its contents.
+
+  </Step>
+  <Step title="Select your Prometheus data source">
+
+When prompted, select the Prometheus data source that scrapes your Manticore instance. Verify the `job` variable matches your Prometheus scrape job name (default expected: `manticoresearch`).
+
+  </Step>
+</Steps>
+
+#### Add Prometheus alert rules
+
+<Steps>
+  <Step title="Download the alert rules file">
+
+```
+https://raw.githubusercontent.com/manticoresoftware/grafana-dashboard/refs/heads/main/prometheus/rules/manticore-alerts.yml
+```
+
+  </Step>
+  <Step title="Add to Prometheus configuration">
+
+Add the file path to your Prometheus `rule_files` configuration, then reload or restart Prometheus.
+
+  </Step>
+  <Step title="Update job matchers if needed">
+
+If your scrape job name differs from `manticoresearch`, update the `{job="manticoresearch"}` matchers in the rules file accordingly.
+
+  </Step>
+</Steps>
+
+#### Key alert rules
+
+| Alert | Severity | Condition |
+|---|---|---|
+| `ManticoreTargetDown` | critical | Manticore unreachable for 2 minutes |
+| `ManticoreSearchLatencyP99High` | critical | P99 latency > 1000 ms for 10 minutes |
+| `ManticoreSearchdCrashesRecently` | critical | Crash detected in last 10 minutes |
+| `ManticoreMaxedOutErrors` | warning | Requests rejected due to capacity limits |
+| `ManticoreWorkersSaturated` | warning | >90% of workers active for 10 minutes |
+| `ManticoreWorkQueueBacklog` | warning | Queue length > 100 for 5 minutes |
+| `ManticoreDiskMappedCacheVeryLow` | critical | Disk mapped cache ratio < 20% for 15 minutes |
+
+---
+
+### Option 2: Visualize Manticore data via MySQL connector
+
+<Steps>
+  <Step title="Add Manticore as a data source">
+
+In Grafana, go to **Configuration → Data Sources → Add data source** and choose **MySQL**.
+
+Enter the following connection details:
+
+| Field | Value |
+|---|---|
+| Name | `Manticore Search` (or any name) |
+| Host | `localhost:9306` |
+| Database | Leave empty |
+| User | `root` |
+| Password | *(leave empty)* |
+
+Click **Save & Test** to verify the connection.
+
+  </Step>
+  <Step title="Create a dashboard">
+
+Go to **Dashboards → New dashboard → Add visualization**.
+
+Select the Manticore data source and write a SQL query. Example using time-series financial data:
+
+First, set up the table:
+
+```sql
+CREATE TABLE btc_usd_trading (
+  id bigint,
+  time timestamp,
+  open float,
+  high float,
+  low float,
+  close float
+);
+```
+
+Then query it in Grafana:
+
+```sql
+-- Time series: closing price over time
+SELECT time, close
+FROM btc_usd_trading
+ORDER BY time;
+
+-- Aggregation: daily average
+SELECT DATE(time) as date, AVG(close) as avg_price
+FROM btc_usd_trading
+GROUP BY date
+ORDER BY date;
+```
+
+  </Step>
+  <Step title="Choose a visualization type">
+
+Grafana supports multiple chart types with Manticore data: **Time Series** for price or metric trends over time, **Candlestick** for open/high/low/close financial charts, **Bar chart / Pie chart** for aggregation results, and **Table** for raw query results.
+
+  </Step>
+</Steps>
+
+#### Supported SQL features
+
+When querying Manticore through Grafana's MySQL connector:
+
+- `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`
+- Aggregation functions: `COUNT`, `AVG`, `MAX`, `MIN`
+- `GROUP BY`
+- `information_schema.tables` for table metadata
+
+<Warning>
+Advanced MySQL-specific features not supported by Manticore (e.g., stored procedures, foreign keys, joins across unrelated tables) are not available.
+</Warning>
+
+  </Tab>
+  <Tab title="Kibana">
+
+## Kibana
+
+[Kibana](https://www.elastic.co/kibana) is a visualization interface for the Elastic Stack. Manticore exposes an Elasticsearch-compatible HTTP API that Kibana can connect to directly.
+
+Supported Kibana version: **7.6.0** (recommended). Other 7.x versions may work but are not guaranteed. Version 8.x is not supported.
+
+<Note>
+Manticore must run in [real-time mode](https://manticoresearch.com/docs) (using `data_dir`) to work with Kibana. Plain mode is not compatible.
+</Note>
+
+### Prerequisites
+
+- Kibana 7.6.0 downloaded and installed
+- Manticore running with its HTTP API reachable at `http://localhost:9308`
+- No authentication configuration required
+
+### Setup
+
+<Steps>
+  <Step title="Configure Manticore for HTTP">
+
+Ensure your `manticore.conf` has an HTTP listener:
+
+```
+searchd {
+    listen = 127.0.0.1:9308:http
+    pid_file = /var/run/manticore/searchd.pid
+    data_dir = /var/lib/manticore
+}
+```
+
+  </Step>
+  <Step title="Configure Kibana to connect to Manticore">
+
+Open `kibana.yml` and set the Elasticsearch host to your Manticore HTTP endpoint:
+
+```yaml
+elasticsearch.hosts: ["http://localhost:9308"]
+```
+
+  </Step>
+  <Step title="Start Kibana">
+
+```bash
+./bin/kibana
+```
+
+Open Kibana at `http://localhost:5601`.
+
+  </Step>
+  <Step title="Create an index pattern">
+
+In Kibana, go to **Management → Index Patterns** and create a pattern that matches your Manticore table name (e.g., `dpkg_log`).
+
+  </Step>
+</Steps>
+
+### Ingest data first
+
+Use [Logstash](/integrations/logstash-beats#logstash), [Filebeat](/integrations/logstash-beats#filebeat), [Fluent Bit](/integrations/logstash-beats#fluent-bit), or [Vector.dev](/integrations/logstash-beats#vectordev) to load data into Manticore, then explore and visualize it in Kibana.
+
+### Supported Kibana features
+
+| Feature | Supported |
+|---|---|
+| Discover (search & filter) | Yes |
+| Visualizations (bar, line, pie) | Yes |
+| Dashboards | Yes |
+| KQL (Kibana Query Language) | Yes |
+| Canvas | No |
+| Elastic Maps / geo types | No |
+| APM / SIEM / Uptime | No |
+| ILM (Index Lifecycle Management) | No |
+| Stack Monitoring | No |
+
+### Unsupported field types
+
+The following Elasticsearch field types have no equivalent in Manticore: spatial data types (geo_point, geo_shape), structured data types (integer_range, date_range), document ranking types (dense_vector), relational/nested object types, and specialized text search types (except plain `text`).
+
+  </Tab>
+  <Tab title="Apache Superset">
+
+## Apache Superset
+
+[Apache Superset](https://superset.apache.org/) is a modern data exploration and visualization platform. Manticore connects as a MySQL database.
+
+<Warning>
+This integration works with Apache Superset **3.x only**. Version 4 and newer are not currently supported.
+</Warning>
+
+<Note>
+This integration requires [Manticore Buddy](https://manticoresearch.com/docs/installation).
+</Note>
+
+### Prerequisites
+
+- Manticore Search 6.2.0 or later
+- Apache Superset 3.x
+
+### Setup
+
+<Steps>
+  <Step title="Add a database connection">
+
+Log in to Superset, click **+** in the top navigation, then choose **Database Connections → + DATABASE**.
+
+  </Step>
+  <Step title="Select MySQL as the database type">
+
+Choose **MySQL** from the list of database types.
+
+  </Step>
+  <Step title="Enter connection details">
+
+Fill in the configuration form:
+
+| Field | Value |
+|---|---|
+| Database Name | `Manticore` (or any name) |
+| Host | Your Manticore server host |
+| Port | `9306` |
+| Username | `root` |
+| Password | *(leave empty)* |
+
+Click **Connect** to save and test the connection.
+
+  </Step>
+  <Step title="Create a chart or dashboard">
+
+Go to **Dashboards → New dashboard → + (Add chart)**.
+
+Choose the dataset connected to Manticore and select a chart type. Use the query builder or write SQL directly to fetch and visualize data. Click **UPDATE CHART**, then **Save**.
+
+  </Step>
+</Steps>
+
+### Supported functionality
+
+- View and query Manticore tables
+- Bar charts, line charts, pie charts, and other built-in visualizations
+- SQL Lab for ad-hoc queries
+
+### Limitations
+
+Some advanced MySQL features (stored procedures, complex joins, etc.) are not available. Certain data manipulation operations also differ from a native MySQL connection.
+
+  </Tab>
+  <Tab title="DBeaver">
+
+## DBeaver
+
+[DBeaver](https://dbeaver.io/) is a universal SQL client and database administration tool. It connects to Manticore via the MySQL JDBC driver.
+
+Tested version: **DBeaver 25.2.0**. Other versions may work but are not guaranteed.
+
+<Note>
+This integration requires [Manticore Buddy](https://manticoresearch.com/docs/installation).
+</Note>
+
+### Setup
+
+<Steps>
+  <Step title="Create a new database connection">
+
+In DBeaver, choose **New Database Connection** from the Database menu or toolbar.
+
+  </Step>
+  <Step title="Select MySQL as the driver">
+
+Under **SQL**, select **MySQL** as the database driver.
+
+  </Step>
+  <Step title="Enter connection details">
+
+| Field | Value |
+|---|---|
+| Server Host | Your Manticore host (e.g., `localhost`) |
+| Port | `9306` |
+| Database | *(leave empty)* |
+| Username | `root` |
+| Password | *(leave empty)* |
+
+  </Step>
+  <Step title="Test and save">
+
+Click **Test Connection**, then **Finish** to save.
+
+  </Step>
+</Steps>
+
+### Available operations
+
+| Operation | Available |
+|---|---|
+| View, create, delete, rename tables | Yes |
+| Add and drop table columns | Yes |
+| Insert, delete, and update rows | Yes |
+| MySQL stored procedures / triggers / events | No |
+| Database user management | No |
+| Database integrity checks | No (only MyISAM appears as storage engine) |
+
+### Data type mapping
+
+DBeaver uses MySQL data types when creating tables. Manticore maps them as follows:
+
+| MySQL type | Manticore type |
+|---|---|
+| `BIGINT UNSIGNED` | `bigint` |
+| `BOOL` | `boolean` |
+| `DATE`, `DATETIME`, `TIMESTAMP` | `timestamp` |
+| `FLOAT` | `float` |
+| `INT` | `int` |
+| `INT UNSIGNED`, `SMALLINT UNSIGNED`, `TINYINT UNSIGNED`, `BIT` | `uint` |
+| `JSON` | `json` |
+| `TEXT`, `LONGTEXT`, `MEDIUMTEXT`, `TINYTEXT`, `BLOB`, `*BLOB` | `text` |
+| `VARCHAR`, `LONG VARCHAR`, `BINARY`, `CHAR`, `VARBINARY` | `string` |
+
+<Note>
+`DATE`, `DATETIME`, and `TIMESTAMP` types require Manticore Buddy to work correctly. The `TIME` type is not supported.
+</Note>
+
+### Known caveats
+
+<Warning>
+Do not disable **Preferences → Connections → Client identification** in DBeaver. Manticore uses the client notification headers sent by DBeaver to identify and handle its requests correctly. Disabling this setting will break the integration.
+</Warning>
+
+When editing table data for the first time, DBeaver shows a **"No unique key"** popup. To resolve it:
+
+1. Choose **Custom Unique Key**
+2. Select only the `id` column
+3. Click **OK**
+
+After this one-time step, row updates work normally.
+
+  </Tab>
+</Tabs>
+
+## MySQL extensions
+
+In addition to the visualization and client tools above, Manticore supports two MySQL storage engine extensions for tight MySQL/MariaDB integration.
+
+### FEDERATED engine
+
+The MySQL `FEDERATED` engine lets you query Manticore tables from inside a MySQL or MariaDB server. Create a FEDERATED table that maps to a Manticore table, then embed Manticore queries in the `WHERE` clause of a `SELECT`:
+
+```sql
+-- Create the FEDERATED table in MySQL
+CREATE TABLE t1
+(
+    id      INTEGER UNSIGNED NOT NULL,
+    year    INTEGER NOT NULL,
+    rating  FLOAT,
+    query   VARCHAR(1024) NOT NULL,
+    INDEX(query)
+) ENGINE=FEDERATED
+DEFAULT CHARSET=utf8
+CONNECTION='mysql://FEDERATED@127.0.0.1:9306/DB/movies';
+
+-- Run a Manticore full-text search through the FEDERATED table
+SELECT * FROM t1 WHERE query='SELECT * FROM movies WHERE MATCH (\'pie\')';
+```
+
+You can also JOIN a FEDERATED table with regular MySQL tables:
+
+```sql
+SELECT t1.id, t1.year, comments.comment
+FROM t1 JOIN comments ON t1.id=comments.post_id
+WHERE query='SELECT * FROM movies WHERE MATCH (\'pie\')';
+```
+
+<Tip>
+Let Manticore handle sorting, filtering, and result slicing rather than adding `WHERE`, `ORDER BY`, and `LIMIT` on the MySQL side. Manticore is significantly faster at these operations, and it reduces the data that needs to be transferred between the two servers.
+</Tip>
+
+Only `SELECT` is supported via FEDERATED. `INSERT`, `REPLACE`, `UPDATE`, and `DELETE` are not.
+
+The connection string format is:
+
+```
+CONNECTION="mysql://FEDERATED@HOST:PORT/DB/TABLENAME"
+```
+
+The `DB` value is ignored by Manticore but required by MySQL's connection string syntax.
+
+---
+
+### SphinxSE
+
+SphinxSE is a MySQL storage engine plugin that enables MySQL to communicate with `searchd` and retrieve search results. It is particularly useful for:
+
+- Porting MySQL Full-Text Search applications to Manticore
+- Using Manticore from languages without a native Manticore client library
+- JOINing Manticore search results with MySQL data tables
+
+```sql
+-- Create a SphinxSE search table
+CREATE TABLE t1
+(
+    id      INTEGER UNSIGNED NOT NULL,
+    weight  INTEGER NOT NULL,
+    query   VARCHAR(3072) NOT NULL,
+    group_id INTEGER,
+    INDEX(query)
+) ENGINE=SPHINX CONNECTION="sphinx://localhost:9312/test";
+
+-- Search with options embedded in the WHERE clause
+SELECT * FROM t1 WHERE query='test it;mode=any';
+```
+
+The first three columns are fixed: document ID (integer), match weight (integer), and query string (varchar). Additional columns bind to Manticore attributes by name.
+
+Options are appended to the query string separated by semicolons:
+
+```sql
+-- Sort by attribute descending
+WHERE query='test;sort=attr_desc:group_id';
+
+-- Filter to specific group IDs
+WHERE query='test;filter=group_id,1,5,19;';
+
+-- Group results and sort by count
+WHERE query='test;groupby=attr:group_id;groupsort=@count desc;';
+
+-- Limit results and use BM25 ranker
+WHERE query='test;mode=extended;ranker=bm25;limit=50;';
+```
+
+<Note>
+Since Manticore 5.0.0, all fields are stored by default. When using SphinxSE, disable stored fields to avoid sending large payloads back to MySQL and to prevent `bad searchd response length` errors:
+
+```
+stored_fields =
+```
+</Note>

@@ -1,0 +1,439 @@
+---
+title: "Insert, Update & Delete"
+description: "How to add, modify, and remove documents in Manticore Search using SQL and the HTTP JSON API. Covers INSERT, REPLACE, UPDATE, DELETE, bulk operations, and transactions."
+---
+
+Manticore supports standard DML operations for **real-time** and **percolate** tables. Plain tables are immutable — only numeric attributes can be updated in-place.
+
+<Note>
+  If the target table does not exist, Manticore can **automatically create it** (auto-schema) based on the values in the first `INSERT` or `REPLACE` statement. This requires [Manticore Buddy](https://manticoresearch.com/install) to be running.
+</Note>
+
+---
+
+## INSERT
+
+Add one or more documents to a real-time or percolate table.
+
+**General syntax:**
+
+```sql
+INSERT INTO <table> [(column1, column2, ...)]
+VALUES (value1, value2, ...)
+[, (value1, value2, ...), ...]
+```
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    -- Insert with explicit columns
+    INSERT INTO products (title, price, in_stock)
+    VALUES ('Wireless Headphones', 49.99, 1);
+
+    -- Insert with ID=0 to trigger auto-ID
+    INSERT INTO products VALUES (0, 'Blue Notebook', 5.99, 1);
+
+    -- Omit ID entirely — auto-ID is generated
+    INSERT INTO products (title, price) VALUES ('Red Pen', 1.99);
+    ```
+  </Tab>
+  <Tab title="HTTP JSON">
+    ```json
+    POST /insert
+    {
+      "table": "products",
+      "id": 0,
+      "doc": {
+        "title": "Wireless Headphones",
+        "price": 49.99,
+        "in_stock": 1
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Auto-ID Generation
+
+When you omit the document ID, or set it to `0`, Manticore generates a **unique 64-bit ID** automatically. The generated ID is not sequential — it encodes the server start time and a monotonic counter.
+
+```sql
+INSERT INTO products (title, price) VALUES ('Widget', 9.99);
+-- Returns an ID like: 1657860156022587404
+```
+
+<Info>
+  Auto-IDs are unique across cluster nodes as long as `server_id` values are unique (0–127). Duplicate `INSERT` by the same explicit ID will **not** overwrite the existing document — use `REPLACE` for that.
+</Info>
+
+### Inserting MVA Values
+
+Multi-value attributes use parenthesized comma-separated lists in SQL, and JSON arrays in HTTP:
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    INSERT INTO products (title, tag_ids)
+    VALUES ('Sneakers', (10, 23, 47));
+    ```
+  </Tab>
+  <Tab title="HTTP JSON">
+    ```json
+    POST /insert
+    {
+      "table": "products",
+      "id": 1,
+      "doc": {
+        "title": "Sneakers",
+        "tag_ids": [10, 23, 47]
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Inserting JSON Attributes
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    INSERT INTO products (title, meta)
+    VALUES ('Laptop', '{"color":"silver","weight_kg":1.4}');
+    ```
+  </Tab>
+  <Tab title="HTTP JSON">
+    ```json
+    POST /insert
+    {
+      "table": "products",
+      "id": 2,
+      "doc": {
+        "title": "Laptop",
+        "meta": { "color": "silver", "weight_kg": 1.4 }
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Bulk INSERT
+
+Insert multiple documents in a single call for higher throughput.
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    INSERT INTO products (title, price, in_stock)
+    VALUES
+      ('Headphones', 49.99, 1),
+      ('Keyboard', 79.99, 1),
+      ('Mouse', 29.99, 0);
+    ```
+  </Tab>
+  <Tab title="HTTP /bulk (NDJSON)">
+    ```
+    POST /bulk
+    Content-Type: application/x-ndjson
+
+    {"insert": {"table": "products", "id": 1, "doc": {"title": "Headphones", "price": 49.99}}}
+    {"insert": {"table": "products", "id": 2, "doc": {"title": "Keyboard", "price": 79.99}}}
+    {"insert": {"table": "products", "id": 3, "doc": {"title": "Mouse", "price": 29.99}}}
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  The `/bulk` endpoint requires `Content-Type: application/x-ndjson`. Each line must be a complete JSON object. The endpoint supports `insert`, `replace`, `update`, and `delete` operations mixed in the same request.
+
+  Operations on the same table in a single `/bulk` call are wrapped in a single **atomic transaction**. When the table changes, the previous batch is committed and a new transaction starts.
+</Note>
+
+---
+
+## REPLACE
+
+`REPLACE` inserts a document or, if a document with the same ID already exists, deletes the old one and inserts the new one. Unlike `UPDATE`, it replaces the **entire document**.
+
+<Tabs>
+  <Tab title="SQL — full replace">
+    ```sql
+    REPLACE INTO products VALUES (1, 'Updated Headphones', 59.99, 1);
+    ```
+  </Tab>
+  <Tab title="SQL — partial replace">
+    ```sql
+    -- Replace only specific fields (requires Manticore Buddy)
+    REPLACE INTO products SET price = 59.99, title = 'New Title' WHERE id = 1;
+    ```
+  </Tab>
+  <Tab title="SQL — replace from SELECT">
+    ```sql
+    REPLACE INTO products (id, title, price)
+        SELECT id, title, price FROM products_staging WHERE updated > '2024-01-01';
+    ```
+  </Tab>
+  <Tab title="HTTP JSON">
+    ```json
+    POST /replace
+    {
+      "table": "products",
+      "id": 1,
+      "doc": {
+        "title": "Updated Headphones",
+        "price": 59.99,
+        "in_stock": 1
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  When `REPLACE` runs, the old document is **marked as deleted** but not immediately removed. Table size grows until chunk merging (OPTIMIZE) occurs. Run `OPTIMIZE TABLE products` periodically on busy tables.
+</Warning>
+
+---
+
+## UPDATE
+
+`UPDATE` performs an **in-place attribute update** on existing documents without rebuilding the document. It is faster than REPLACE for attribute-only changes.
+
+**Constraints:**
+- Can only update **row-wise** attributes (not columnar, not full-text fields)
+- Cannot update the document ID
+- Updating an attribute disables its secondary index for that document
+
+```sql
+-- Update a single attribute
+UPDATE products SET price = 39.99 WHERE id = 1;
+
+-- Update multiple attributes
+UPDATE products
+SET price = 99.99, in_stock = 0, tag_ids = (5, 12)
+WHERE MATCH('headphones') AND in_stock = 1;
+
+-- Remove all MVA values
+UPDATE products SET tag_ids = () WHERE id = 1;
+```
+
+<Tabs>
+  <Tab title="HTTP JSON — by ID">
+    ```json
+    POST /update
+    {
+      "table": "products",
+      "id": 1,
+      "doc": {
+        "price": 39.99,
+        "in_stock": 0
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="HTTP JSON — by query">
+    ```json
+    POST /update
+    {
+      "table": "products",
+      "doc": { "in_stock": 0 },
+      "query": {
+        "match": { "*": "headphones" }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="HTTP /bulk updates">
+    ```
+    POST /bulk
+    Content-Type: application/x-ndjson
+
+    {"update": {"table": "products", "id": 1, "doc": {"price": 39.99}}}
+    {"update": {"table": "products", "id": 2, "doc": {"price": 59.99}}}
+    ```
+  </Tab>
+</Tabs>
+
+### Partial JSON Updates
+
+`UPDATE` supports partial updates to numeric values and arrays inside JSON attributes:
+
+```sql
+-- Update a specific array element
+INSERT INTO products (id, title, meta) VALUES (1, 'item', '{"tags":[1,2,3]}');
+UPDATE products SET meta.tags[0] = 100 WHERE id = 1;
+```
+
+For non-numeric JSON changes (e.g., string properties, type changes), use `REPLACE` instead.
+
+### UPDATE vs REPLACE
+
+| Feature | UPDATE | REPLACE |
+|---|---|---|
+| Updates full-text fields | ✗ | ✓ |
+| Updates columnar attributes | ✗ | ✓ |
+| Atomic row replacement | ✗ | ✓ |
+| Transaction support | ✗ | ✓ |
+| Speed (attribute-only) | Faster | Slower |
+| Secondary index preserved | ✗ (disabled) | ✓ |
+
+---
+
+## DELETE
+
+Remove documents from a real-time or percolate table by ID or by condition.
+
+```sql
+-- Delete by ID
+DELETE FROM products WHERE id = 1;
+
+-- Delete multiple IDs
+DELETE FROM products WHERE id IN (1, 2, 3);
+
+-- Delete by condition
+DELETE FROM products WHERE MATCH('discontinued') AND in_stock = 0;
+```
+
+<Tabs>
+  <Tab title="HTTP JSON — by ID">
+    ```json
+    POST /delete
+    {
+      "table": "products",
+      "id": 1
+    }
+    ```
+  </Tab>
+  <Tab title="HTTP JSON — by query">
+    ```json
+    POST /delete
+    {
+      "table": "products",
+      "query": {
+        "match": { "*": "discontinued" }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="HTTP /bulk deletes">
+    ```
+    POST /bulk
+    Content-Type: application/x-ndjson
+
+    {"delete": {"table": "products", "id": 1}}
+    {"delete": {"table": "products", "query": {"equals": {"in_stock": 0}}}}
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Delete by ID (`WHERE id = N` or `WHERE id IN (...)`) is the fastest delete path — no search is performed. Use `TRUNCATE TABLE products` to remove **all** documents; it is much faster than deleting row by row.
+</Note>
+
+---
+
+## Transactions
+
+Manticore supports transactions for `INSERT`, `REPLACE`, and `DELETE` on real-time and percolate tables.
+
+By default, every statement is wrapped in its own **automatic transaction** (autocommit = 1).
+
+### Manual Transactions
+
+```sql
+-- Start a transaction
+BEGIN;
+
+INSERT INTO products (title, price) VALUES ('Item A', 10.00);
+INSERT INTO products (title, price) VALUES ('Item B', 20.00);
+
+-- Commit all changes at once
+COMMIT;
+
+-- Or roll back if something goes wrong
+ROLLBACK;
+```
+
+### Disable autocommit
+
+```sql
+SET AUTOCOMMIT = 0;
+
+INSERT INTO products (title, price) VALUES ('Item A', 10.00);
+INSERT INTO products (title, price) VALUES ('Item B', 20.00);
+
+-- Changes are NOT visible until COMMIT
+SELECT * FROM products WHERE title = 'Item A'; -- returns empty set
+
+COMMIT;
+-- Now visible
+SELECT * FROM products WHERE title = 'Item A'; -- returns the row
+```
+
+<Warning>
+  Transactions in Manticore are **not fully isolated** — changes in an open transaction are not visible even to the current session until committed. They are designed for batching writes, not for read-your-own-writes semantics.
+
+  Transactions are **not** supported for `UPDATE`, `ALTER`, `TRUNCATE`, `ATTACH`, `CREATE TABLE`, or `DROP TABLE`.
+</Warning>
+
+### Transactions in `/bulk`
+
+When using the `/bulk` HTTP endpoint, insert an **empty line** in the NDJSON stream to force a commit and start a new transaction:
+
+```
+POST /bulk
+Content-Type: application/x-ndjson
+
+{"insert": {"table": "products", "id": 1, "doc": {"title": "Item A"}}}
+{"insert": {"table": "products", "id": 2, "doc": {"title": "Item B"}}}
+
+{"insert": {"table": "products", "id": 3, "doc": {"title": "Item C"}}}
+```
+
+(The empty line commits items 1 and 2 before item 3 starts a new transaction.)
+
+---
+
+## Auto-Schema
+
+If a table does not exist when you INSERT, Manticore automatically infers the schema:
+
+| Value type | Inferred Manticore type |
+|---|---|
+| Plain text (non-email) | `text` |
+| Email-like string | `string` |
+| Integer | `uint` or `bigint` |
+| Float | `float` |
+| Boolean-like | `bool` |
+| JSON object | `json` |
+| Array of integers | `mva` or `mva64` |
+| ISO 8601 timestamp string | `timestamp` |
+
+```sql
+-- Table doesn't exist — auto-schema creates it
+INSERT INTO new_table (name, score, tags)
+VALUES ('Alice', 9.5, (1, 2, 3));
+```
+
+<Note>
+  Auto-schema is supported via the SQL interface and the `/_bulk` (Elasticsearch-compatible) endpoint. The Manticore-native `/bulk` endpoint does **not** support auto-schema.
+</Note>
+
+---
+
+## Flushing Attributes
+
+To force in-memory attribute updates to be written to disk immediately:
+
+```sql
+FLUSH ATTRIBUTES;
+```
+
+This returns a tag number representing the saved-state version. Useful before taking backups or when you want to ensure durability without restarting the server.
+
+## See Also
+
+- [Tables Overview](/tables/overview) — understand table types and their capabilities
+- [Data Types](/tables/data-types) — attribute and field type reference
+- [Data from External Sources](/data/external-sources) — bulk load from databases and files

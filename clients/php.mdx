@@ -1,0 +1,243 @@
+---
+title: "PHP client"
+description: "Install, connect, and perform full CRUD operations with the official Manticore Search PHP client."
+---
+
+The PHP client wraps the Manticore HTTP JSON API. It ships with both a fluent `Index` helper (for common CRUD patterns) and low-level `IndexApi`, `SearchApi`, and `UtilsApi` classes that mirror the HTTP API directly.
+
+**GitHub:** [manticoresoftware/manticoresearch-php](https://github.com/manticoresoftware/manticoresearch-php)
+
+## Getting started
+
+<Steps>
+  <Step title="Install the package">
+    Use Composer to add the client to your project:
+
+    ```bash
+    composer require manticoresoftware/manticoresearch-php
+    ```
+  </Step>
+
+  <Step title="Connect to Manticore">
+    Require the Composer autoloader and create a `Client` instance. By default Manticore listens for HTTP connections on port `9308`.
+
+    ```php
+    require_once __DIR__ . '/vendor/autoload.php';
+
+    $config = ['host' => '127.0.0.1', 'port' => 9308];
+    $client = new \Manticoresearch\Client($config);
+    ```
+  </Step>
+
+  <Step title="Create a table">
+    Use the `Index` helper to create a table with fields and options:
+
+    ```php
+    $index = new \Manticoresearch\Index($client);
+    $index->setName('products');
+    $index->create(
+        [
+            'title' => ['type' => 'text'],
+            'price' => ['type' => 'float'],
+        ],
+        ['morphology' => 'stem_en']
+    );
+    ```
+
+    `morphology='stem_en'` enables English stemming so that searches for "remove" also match "remover".
+  </Step>
+
+  <Step title="Insert documents">
+    Add one or more documents in a single call:
+
+    ```php
+    $index->addDocuments([
+        ['title' => 'Crossbody Bag with Tassel', 'price' => 19.85],
+        ['title' => 'microfiber sheet set',       'price' => 19.99],
+        ['title' => 'Pet Hair Remover Glove',      'price' =>  7.99],
+    ]);
+    ```
+  </Step>
+
+  <Step title="Search with highlighting">
+    The fluent search builder lets you chain query modifiers:
+
+    ```php
+    $result = $index->search('@title remove hair')
+        ->highlight(['title'])
+        ->get();
+
+    foreach ($result as $doc) {
+        echo "Doc ID: "    . $doc->getId()   . "\n";
+        echo "Score: "     . $doc->getScore() . "\n";
+        echo "Fields:\n";
+        print_r($doc->getData());
+        echo "Highlights:\n";
+        print_r($doc->getHighlight());
+    }
+    ```
+
+    Output:
+
+    ```
+    Doc ID: 1513686608316989452
+    Score: 1680
+    Fields:
+    Array
+    (
+        [price] => 7.99
+        [title] => Pet Hair Remover Glove
+    )
+    Highlights:
+    Array
+    (
+        [title] => Array
+            (
+                [0] => Pet <b>Hair Remover</b> Glove
+            )
+    )
+    ```
+  </Step>
+</Steps>
+
+## Full CRUD example
+
+The following example walks through every operation on the `products` table.
+
+<CodeGroup>
+
+```php Connect & create table
+require_once __DIR__ . '/vendor/autoload.php';
+
+$config = ['host' => '127.0.0.1', 'port' => 9308];
+$client = new \Manticoresearch\Client($config);
+
+$index = new \Manticoresearch\Index($client);
+$index->setName('products');
+$index->create(
+    [
+        'title' => ['type' => 'text'],
+        'price' => ['type' => 'float'],
+    ],
+    ['morphology' => 'stem_en']
+);
+```
+
+```php Insert documents
+$index->addDocuments([
+    ['title' => 'Crossbody Bag with Tassel', 'price' => 19.85],
+    ['title' => 'microfiber sheet set',       'price' => 19.99],
+    ['title' => 'Pet Hair Remover Glove',      'price' =>  7.99],
+]);
+```
+
+```php Search
+$result = $index->search('@title remove hair')
+    ->highlight(['title'])
+    ->get();
+
+foreach ($result as $doc) {
+    echo "Doc ID: "    . $doc->getId()   . "\n";
+    echo "Score: "     . $doc->getScore() . "\n";
+    print_r($doc->getData());
+    print_r($doc->getHighlight());
+}
+```
+
+```php Update a document
+$doc = [
+    'body' => [
+        'table' => 'products',
+        'id'    => 2,
+        'doc'   => ['price' => 18.5],
+    ],
+];
+$response = $client->update($doc);
+```
+
+```php Delete by range
+$result = $index->deleteDocuments(
+    new \Manticoresearch\Query\Range('price', ['lte' => 10])
+);
+```
+
+</CodeGroup>
+
+## API classes
+
+The PHP client exposes three low-level API classes that map directly to the HTTP API.
+
+### IndexApi
+
+Handles document-level write operations.
+
+| Method | Description |
+|---|---|
+| `insert(array $body)` | Insert a single document |
+| `update(array $body)` | Update an existing document by ID |
+| `delete(array $body)` | Delete documents by ID or query |
+| `bulk(string $body)` | Bulk insert/update/delete in one request |
+| `replace(array $body)` | Insert or replace a document |
+
+### SearchApi
+
+Handles search requests.
+
+| Method | Description |
+|---|---|
+| `search(array $body)` | Full-text and attribute search |
+
+### UtilsApi
+
+Runs arbitrary SQL over HTTP.
+
+| Method | Description |
+|---|---|
+| `sql(string $query, bool $rawResponse = false)` | Execute any SQL statement |
+
+<Note>
+For simple table operations (create, drop), use `UtilsApi::sql()` since the HTTP JSON API does not have dedicated DDL endpoints.
+</Note>
+
+## Low-level API example
+
+If you need more control than the `Index` helper provides, use the API classes directly:
+
+```php
+require_once __DIR__ . '/vendor/autoload.php';
+
+$config = ['host' => '127.0.0.1', 'port' => 9308];
+$client = new \Manticoresearch\Client($config);
+
+$utilsApi  = new \Manticoresearch\UtilsApi($client);
+$indexApi  = new \Manticoresearch\IndexApi($client);
+$searchApi = new \Manticoresearch\SearchApi($client);
+
+// Create table via SQL
+$utilsApi->sql("create table products(title text, price float) morphology='stem_en'");
+
+// Insert a document
+$indexApi->insert([
+    'body' => [
+        'table' => 'products',
+        'doc'   => ['title' => 'Crossbody Bag with Tassel', 'price' => 19.85],
+    ],
+]);
+
+// Search
+$result = $searchApi->search([
+    'body' => [
+        'table'     => 'products',
+        'query'     => ['query_string' => '@title remove hair'],
+        'highlight' => ['fields' => ['title']],
+    ],
+]);
+```
+
+## Native MySQL client (SphinxAPI)
+
+Manticore ships with a legacy `sphinxapi.php` native binary API client (`/api/sphinxapi.php`). This client communicates over port `9312` using the Manticore binary protocol.
+
+<Warning>
+The native SphinxAPI is deprecated. Use the HTTP-based client (`manticoresoftware/manticoresearch-php`) for all new projects.
+</Warning>

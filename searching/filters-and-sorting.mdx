@@ -1,0 +1,476 @@
+---
+title: "Filters & Sorting"
+description: "Apply WHERE clause filters, JSON attribute filters, MVA filtering, ORDER BY sorting, and LIMIT/OFFSET pagination to Manticore Search queries."
+---
+
+Manticore Search supports rich filtering and sorting capabilities through both SQL and the HTTP JSON API. Full-text matching via `MATCH()` is always executed first; attribute filters are then applied to the resulting set.
+
+## WHERE clause filters
+
+The `WHERE` clause supports the following comparison operators:
+
+| Operator | Description |
+|----------|-------------|
+| `=` | Equal |
+| `!=` or `<>` | Not equal |
+| `>`, `<`, `>=`, `<=` | Comparison |
+| `BETWEEN x AND y` | Range (inclusive) |
+| `IN (...)` | Value in a set |
+| `NOT IN (...)` | Value not in a set |
+| `IS NULL` | Attribute is null |
+| `IS NOT NULL` | Attribute is not null |
+
+Boolean operators `AND`, `OR`, and `NOT` combine filter conditions.
+
+### Basic comparison filters
+
+```sql
+-- Equality
+SELECT * FROM products WHERE price = 500;
+
+-- Range
+SELECT * FROM products WHERE price BETWEEN 100 AND 1000;
+
+-- IN list
+SELECT * FROM products WHERE category_id IN (1, 5, 7);
+
+-- Combined with full-text
+SELECT * FROM products
+WHERE MATCH('laptop') AND price < 1500 AND category_id IN (1, 2);
+```
+
+### NULL checks
+
+```sql
+SELECT * FROM products WHERE discount IS NULL;
+SELECT * FROM products WHERE discount IS NOT NULL;
+```
+
+### String attribute filtering
+
+```sql
+SELECT * FROM products WHERE brand = 'Apple';
+SELECT * FROM products WHERE brand != 'Samsung';
+```
+
+### JSON attribute filtering
+
+JSON attributes support dot-notation for nested field access:
+
+```sql
+SELECT * FROM products WHERE json_attr.price > 100;
+SELECT * FROM products WHERE json_attr.category = 'electronics';
+```
+
+### Multi-value attribute (MVA) filtering
+
+MVA (multi-value integer) attributes store arrays of integers. Filtering behavior depends on the function used:
+
+```sql
+-- Match documents where the MVA contains 5
+SELECT * FROM products WHERE 5 IN tags;
+
+-- Match documents where the MVA contains both 5 AND 6
+SELECT * FROM products WHERE 5 IN tags AND 6 IN tags;
+```
+
+## JSON API filters
+
+The HTTP JSON interface uses a `bool` query with `must`, `should`, and `must_not` sections.
+
+### bool query
+
+<Tabs>
+  <Tab title="must (AND)">
+    All conditions must match:
+
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": {
+        "bool": {
+          "must": [
+            { "match": { "_all": "laptop" } },
+            { "range": { "price": { "gte": 500, "lte": 1500 } } }
+          ]
+        }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="should (OR)">
+    At least one condition must match (when no `must` is present):
+
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": {
+        "bool": {
+          "should": [
+            { "equals": { "category_id": 1 } },
+            { "equals": { "category_id": 5 } }
+          ]
+        }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="must_not (NOT)">
+    None of the conditions must match:
+
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": {
+        "bool": {
+          "must": [
+            { "match": { "_all": "laptop" } }
+          ],
+          "must_not": {
+            "range": { "revision": { "lt": 15 } }
+          }
+        }
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Equality filter
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": {
+    "equals": { "price": 500 }
+  }
+}
+```
+
+For MVA attributes, use `any()` or `all()`:
+
+```json
+{
+  "equals": { "any(tags)": 5 }
+}
+```
+
+### Set filter (IN)
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": {
+    "in": {
+      "category_id": [1, 5, 7]
+    }
+  }
+}
+```
+
+For MVA with `all()` (all values must be present in the attribute):
+
+```json
+{
+  "in": {
+    "all(tags)": [5, 6]
+  }
+}
+```
+
+### Range filter
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": {
+    "range": {
+      "price": {
+        "gte": 500,
+        "lte": 1000
+      }
+    }
+  }
+}
+```
+
+Range properties: `gte` (≥), `gt` (&gt;), `lte` (≤), `lt` (&lt;).
+
+### Nested bool query
+
+Combine conditions with complex AND/OR logic:
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": {
+    "bool": {
+      "must": [
+        { "equals": { "a": 2 } },
+        {
+          "bool": {
+            "should": [
+              { "equals": { "category": 10 } },
+              { "equals": { "category": 20 } }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### Query string in bool query
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": {
+    "bool": {
+      "must": [
+        { "query_string": "laptop" },
+        { "query_string": "gaming" }
+      ]
+    }
+  }
+}
+```
+
+## ORDER BY sorting
+
+### Sorting via SQL
+
+Sort by one or more attributes, expressions, or `weight()`:
+
+```sql
+-- Sort by single attribute
+SELECT * FROM products ORDER BY price ASC;
+
+-- Sort by relevance score (default for full-text queries)
+SELECT * FROM products WHERE MATCH('laptop') ORDER BY weight() DESC;
+
+-- Multi-key sort
+SELECT * FROM products ORDER BY category_id ASC, price DESC;
+
+-- Sort by expression alias
+SELECT *, (price * 0.9) AS discounted FROM products ORDER BY discounted ASC;
+```
+
+<Note>
+Up to 5 sort keys are supported. Functions and arbitrary expressions are not allowed directly in `ORDER BY` — use a `SELECT` alias instead.
+</Note>
+
+Use `random()` for random ordering:
+
+```sql
+SELECT * FROM products ORDER BY random();
+```
+
+### Sorting via JSON
+
+<Tabs>
+  <Tab title="Simple sort">
+    Sort by score and then by id:
+
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": { "match": { "title": "laptop" } },
+      "sort": ["_score", "id"]
+    }
+    ```
+  </Tab>
+  <Tab title="Explicit order">
+    Specify sort direction explicitly:
+
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "query": { "match": { "title": "laptop" } },
+      "sort": [
+        { "price": "asc" },
+        "_score"
+      ]
+    }
+    ```
+
+    Using the `order` property syntax:
+
+    ```json
+    "sort": [
+      { "price": { "order": "desc" } }
+    ]
+    ```
+  </Tab>
+  <Tab title="MVA sort">
+    Sort by minimum or maximum value of an MVA attribute:
+
+    ```json
+    POST /search
+    {
+      "table": "products",
+      "sort": [
+        { "tags": { "order": "desc", "mode": "max" } }
+      ]
+    }
+    ```
+  </Tab>
+</Tabs>
+
+<Info>
+When sorting by an attribute in JSON queries, relevance score calculation is disabled by default. Enable it by adding `"track_scores": true` to the request.
+</Info>
+
+```json
+POST /search
+{
+  "table": "products",
+  "track_scores": true,
+  "sort": [ { "price": "asc" } ]
+}
+```
+
+### Ranking expressions in ORDER BY
+
+When using custom rankers, sort by the computed weight using an alias:
+
+```sql
+SELECT *, WEIGHT() AS w FROM products
+WHERE MATCH('python')
+ORDER BY w DESC
+OPTION ranker=expr('sum(lcs*user_weight)*1000+bm25');
+```
+
+## LIMIT and OFFSET pagination
+
+### SQL pagination
+
+```sql
+-- Return 20 rows starting from row 0 (default)
+SELECT * FROM products LIMIT 20;
+
+-- Return 10 rows starting from row 40 (page 5 with page size 10)
+SELECT * FROM products LIMIT 40, 10;
+
+-- Alternative syntax
+SELECT * FROM products LIMIT 10 OFFSET 40;
+```
+
+### JSON API pagination
+
+```json
+POST /search
+{
+  "table": "products",
+  "query": { "match_all": {} },
+  "limit": 10,
+  "offset": 40
+}
+```
+
+Or using `size` and `from`:
+
+```json
+{
+  "table": "products",
+  "size": 10,
+  "from": 40
+}
+```
+
+### Result set window
+
+By default, Manticore allows paginating up to 1000 documents. Increase this with `max_matches`:
+
+```sql
+SELECT * FROM products LIMIT 1500 OPTION max_matches=2000;
+```
+
+```json
+POST /search
+{
+  "table": "products",
+  "max_matches": 2000,
+  "limit": 50,
+  "offset": 1500
+}
+```
+
+<Warning>
+High `max_matches` values increase memory consumption and query time. Set it to the sum of offset and limit rather than a fixed large number.
+</Warning>
+
+### Scroll pagination
+
+For deep pagination over large result sets, use scroll search instead of offset-based pagination:
+
+<Tabs>
+  <Tab title="SQL">
+    Start with an initial query (must include `id` in ORDER BY):
+
+    ```sql
+    SELECT weight(), id FROM articles
+    WHERE MATCH('python')
+    ORDER BY weight() DESC, id ASC
+    LIMIT 10;
+    ```
+
+    Retrieve the scroll token:
+
+    ```sql
+    SHOW SCROLL;
+    ```
+
+    Use the token to get the next page:
+
+    ```sql
+    SELECT weight(), id FROM articles
+    WHERE MATCH('python')
+    LIMIT 10
+    OPTION scroll='<base64_encoded_token>';
+    ```
+  </Tab>
+  <Tab title="HTTP">
+    Initial request with `"scroll": true`:
+
+    ```json
+    POST /search
+    {
+      "table": "articles",
+      "options": { "scroll": true },
+      "query": { "query_string": "python" },
+      "sort": [
+        { "_score": { "order": "desc" } },
+        { "id": { "order": "asc" } }
+      ],
+      "track_scores": true,
+      "limit": 10
+    }
+    ```
+
+    The response includes a `scroll` token. Pass it in subsequent requests:
+
+    ```json
+    POST /search
+    {
+      "table": "articles",
+      "options": {
+        "scroll": "<base64_encoded_token>"
+      },
+      "query": { "query_string": "python" },
+      "limit": 10
+    }
+    ```
+  </Tab>
+</Tabs>

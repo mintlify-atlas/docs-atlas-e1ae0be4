@@ -1,0 +1,239 @@
+---
+title: "Security"
+description: "Secure Manticore Search with SSL/TLS encryption, read-only listeners, and connection access controls."
+---
+
+Manticore Search provides several mechanisms to secure your deployment: SSL/TLS encryption for client traffic, read-only listener ports, and VIP connection ports for administrative access.
+
+---
+
+## SSL/TLS encryption
+
+To encrypt traffic between clients and the server, configure Manticore to use HTTPS instead of HTTP. The MySQL protocol listener also supports SSL-encrypted sessions.
+
+### Configuration
+
+Add the following directives to the `searchd` section of your config file, and configure at least one listener to use the `https` protocol:
+
+```ini
+searchd {
+    # Required: server certificate and private key
+    ssl_cert = /etc/manticore/ssl/server-cert.pem
+    ssl_key  = /etc/manticore/ssl/server-key.pem
+
+    # Optional: CA certificate to verify client certificates
+    ssl_ca   = /etc/manticore/ssl/ca-cert.pem
+
+    # HTTPS-only listener (rejects plain HTTP with 400)
+    listen = 127.0.0.1:9443:https
+
+    # Multi-protocol listener (accepts HTTP and HTTPS)
+    listen = 127.0.0.1:9308:http
+
+    # MySQL listener — supports SSL when certificates are configured
+    listen = 127.0.0.1:9306:mysql
+}
+```
+
+<Note>
+When `ssl_cert` and `ssl_key` are configured and valid, the MySQL listener automatically enables SSL negotiation. The Linux `mysql` client attempts SSL by default — run `status` after connecting to confirm the session is encrypted.
+</Note>
+
+### SSL config options
+
+| Setting | Required | Description |
+|---------|----------|-------------|
+| `ssl_cert` | Yes (for SSL) | Path to the server's SSL certificate (PEM format) |
+| `ssl_key` | Yes (for SSL) | Path to the server's private key (PEM format) |
+| `ssl_ca` | No | Path to the CA root certificate for signature verification (PEM format) |
+
+### Generating SSL certificates with OpenSSL
+
+<Steps>
+
+<Step title="Generate a CA private key">
+
+```bash
+openssl genrsa 2048 > ca-key.pem
+```
+
+</Step>
+
+<Step title="Generate the self-signed CA certificate">
+
+```bash
+openssl req -new -x509 -nodes -days 365 \
+    -key ca-key.pem -out ca-cert.pem
+```
+
+Fill in at least the **Common Name** field.
+
+</Step>
+
+<Step title="Generate the server certificate">
+
+```bash
+# Create a certificate request and server private key
+openssl req -newkey rsa:2048 -days 365 -nodes \
+    -keyout server-key.pem -out server-req.pem
+
+# Remove passphrase from the key
+openssl rsa -in server-key.pem -out server-key.pem
+
+# Sign the server certificate with the CA
+openssl x509 -req -in server-req.pem -days 365 \
+    -CA ca-cert.pem -CAkey ca-key.pem \
+    -set_serial 01 -out server-cert.pem
+```
+
+The server's **Common Name** must be different from the CA's Common Name.
+
+</Step>
+
+<Step title="Verify the certificate">
+
+```bash
+openssl verify -CAfile ca-cert.pem server-cert.pem
+```
+
+</Step>
+
+<Step title="Update manticore.conf and restart">
+
+```ini
+searchd {
+    ssl_ca   = /etc/manticore/ssl/ca-cert.pem
+    ssl_cert = /etc/manticore/ssl/server-cert.pem
+    ssl_key  = /etc/manticore/ssl/server-key.pem
+    listen   = 9443:https
+    listen   = 9306:mysql
+}
+```
+
+```bash
+systemctl restart manticore
+```
+
+</Step>
+
+</Steps>
+
+### Secured connection behavior
+
+When SSL is configured correctly:
+
+- Connections to the multi-protocol port (no explicit type) can use HTTPS; both request and response are encrypted.
+- Connections to a dedicated `https` port only accept HTTPS; plain HTTP is rejected with HTTP 400.
+- MySQL connections use SSL negotiation automatically. If the client requires SSL and the config is invalid, the connection fails.
+
+<Warning>
+Binary API connections (old Sphinx API clients and inter-daemon master-agent communication) are **not** encrypted by SSL. SSL for replication must be configured separately, and the SST (state snapshot transfer) phase of replication uses the binary API and is also unencrypted.
+
+Use external proxies (e.g., SSH tunnels) or network-level encryption (e.g., WireGuard, IPsec) to secure binary API and replication traffic.
+</Warning>
+
+---
+
+## Read-only mode
+
+Read-only mode disables all write and schema-modification operations on a connection. The following query types are rejected in read-only mode:
+
+- Schema changes: `CREATE TABLE`, `DROP TABLE`, `ALTER TABLE`, `ATTACH TABLE`
+- Data writes: `INSERT`, `REPLACE`, `DELETE`, `UPDATE`, `TRUNCATE`
+- Global settings: `SET GLOBAL`
+- Table operations: `OPTIMIZE`, `FLUSH TABLES`
+
+The following operations remain allowed:
+
+- `SELECT`, full-text search, snippets
+- `CALL PQ` (percolate queries)
+- `SHOW STATUS`, `SHOW META`, `SHOW THREADS`, `SHOW VARIABLES`
+- Session-level `SET` (connection-scoped settings only)
+
+### Check if a connection is read-only
+
+```sql
+SHOW VARIABLES LIKE 'session_read_only';
+```
+
+A value of `1` means read-only; `0` means normal mode.
+
+### Enabling read-only mode
+
+**Via config** — Add `_readonly` suffix to a `listen` directive:
+
+```ini
+searchd {
+    listen = 127.0.0.1:9306:mysql           # read-write port
+    listen = 127.0.0.1:9307:mysql_readonly  # read-only port
+    listen = 127.0.0.1:9308:http
+    listen = 127.0.0.1:9309:http_readonly
+}
+```
+
+All connections accepted on port `9307` are automatically in read-only mode.
+
+**Via SQL** — Enable read-only mode for the current connection interactively:
+
+```sql
+SET ro = 1;
+```
+
+### Disabling read-only mode
+
+For connections made to a VIP port, you can switch back to normal mode even if the port was configured as read-only:
+
+```sql
+SET ro = 0;
+```
+
+<Note>
+For non-VIP connections, escaping read-only mode is only possible by reconnecting (if it was set interactively) or by updating the config and restarting the daemon.
+</Note>
+
+---
+
+## VIP connections
+
+Adding the `_vip` suffix to a listener creates a dedicated thread for that port, bypassing connection limits and thread pool queuing. Use VIP ports for administrative access when the server is overloaded or the regular connection limit has been reached.
+
+```ini
+searchd {
+    listen = 127.0.0.1:9306:mysql       # regular port (subject to max_connections)
+    listen = 127.0.0.1:9300:mysql_vip   # VIP port (always available, not counted toward limit)
+}
+```
+
+VIP connections are not counted toward `max_connections`. They are intended for maintenance tasks when normal connections are unavailable.
+
+---
+
+## Connection limits
+
+Limit the total number of simultaneous client connections to prevent resource exhaustion:
+
+```ini
+searchd {
+    max_connections = 100
+}
+```
+
+VIP connections are not affected by this limit. When the limit is exceeded, new connections on regular ports are rejected with an error. Use a VIP port for emergency administrative access in this situation.
+
+---
+
+## Listening on privileged ports
+
+By default, Linux does not allow processes running as non-root to bind to ports below 1024. To allow Manticore to listen on a privileged port (e.g., port 80 or 443) as a non-root user, use one of these approaches:
+
+```bash
+# Option 1: Grant the capability to the binary
+setcap CAP_NET_BIND_SERVICE=+eip /usr/bin/searchd
+
+# Option 2: Add to the systemd unit
+# In /etc/systemd/system/manticore.service:
+# [Service]
+# AmbientCapabilities=CAP_NET_BIND_SERVICE
+systemctl daemon-reload
+systemctl restart manticore
+```

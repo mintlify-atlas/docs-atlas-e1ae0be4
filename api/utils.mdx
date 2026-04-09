@@ -1,0 +1,410 @@
+---
+title: "Utilities API"
+description: "Reference for the Manticore Search /cli endpoint for executing SQL over HTTP, and the percolate API endpoints for storing and matching query rules."
+---
+
+## POST /cli
+
+The `/cli` endpoint lets you execute any SQL statement over HTTP. This is
+useful for DDL operations (creating tables, altering schemas), administrative
+commands, and any other SQL you would normally run through the MySQL protocol.
+
+Unlike the JSON endpoints, `/cli` accepts a plain SQL string as the request
+body — not a JSON object.
+
+```
+POST /cli
+Content-Type: application/x-www-form-urlencoded
+```
+
+### Request
+
+The request body is a URL-encoded form field named `query`, or a raw SQL
+string sent as the body with no special encoding.
+
+<ParamField body="query" type="string" required>
+  The SQL statement to execute.
+</ParamField>
+
+### Response
+
+The response is a JSON object. For queries that return rows (like `SELECT`,
+`SHOW`), the result set is returned as a JSON array. For DDL/DML statements,
+a status object is returned.
+
+### Examples
+
+**Show all tables:**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d 'SHOW TABLES'
+```
+
+```json Response
+[
+  {
+    "index": "products",
+    "type": "rt"
+  },
+  {
+    "index": "pq_rules",
+    "type": "percolate"
+  }
+]
+```
+
+**Show server status:**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d 'SHOW STATUS'
+```
+
+**Create a table:**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d 'CREATE TABLE products (title text, price float, brand_id integer)'
+```
+
+```json Response
+{
+  "total": 0,
+  "error": "",
+  "warning": ""
+}
+```
+
+**Create a table with KNN vector search:**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d "CREATE TABLE image_search (
+    title text,
+    image_vector float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2'
+  )"
+```
+
+**Drop a table:**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d 'DROP TABLE IF EXISTS products'
+```
+
+**Truncate a table (faster than DELETE for clearing all documents):**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d 'TRUNCATE TABLE products'
+```
+
+**Run a SELECT via /cli:**
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d "SELECT id, title FROM products WHERE MATCH('bag') LIMIT 5"
+```
+
+<Tip>
+Use `/cli` for DDL and administrative tasks. For searches and document writes,
+prefer the dedicated `/search`, `/insert`, `/update`, `/delete`, and `/bulk`
+endpoints, which are more efficient and have structured request/response
+formats.
+</Tip>
+
+---
+
+## Percolate API
+
+A **percolate table** stores search query rules instead of documents. When
+you send a document to the percolate search endpoint, Manticore checks which
+of the stored rules match that document — the reverse of a normal search.
+
+This is useful for alert systems, content routing, real-time notification
+matching, and similar use cases.
+
+### Creating a percolate table
+
+Use `/cli` to create the table:
+
+```bash
+curl -X POST http://localhost:9308/cli \
+  -d "CREATE TABLE pq_rules (
+    query text,
+    filters text,
+    tags text
+  ) type='percolate'"
+```
+
+A percolate table always has exactly four fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | bigint | Rule ID (auto-assigned if omitted) |
+| `query` | string | Full-text query the document must match |
+| `filters` | string | Attribute filter expression |
+| `tags` | string | Comma-separated tags for grouping rules |
+
+---
+
+### PUT /pq/{table}/doc/{id}
+
+Adds a percolate query rule to a percolate table.
+
+```
+PUT /pq/{table}/doc/{id}
+```
+
+<ParamField path="table" type="string" required>
+  Name of the percolate table.
+</ParamField>
+
+<ParamField path="id" type="integer">
+  Rule ID. Omit to auto-generate.
+</ParamField>
+
+<ParamField body="query" type="object">
+  The query the document must match for this rule to fire. Accepts the same
+  JSON query DSL as `/search` (using `match`, `range`, `bool`, etc.), or a
+  SQL-format query string via the `ql` key.
+</ParamField>
+
+<ParamField body="filters" type="string">
+  SQL-format attribute filter (e.g. `"price > 5"`). Applied in addition to
+  `query`.
+</ParamField>
+
+<ParamField body="tags" type="array">
+  Array of tag strings for categorizing or selectively querying rules.
+</ParamField>
+
+#### Examples
+
+**Add a rule using JSON query DSL:**
+
+```bash
+curl -X PUT http://localhost:9308/pq/pq_rules/doc/1 \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": {
+      "match": {
+        "title": "shoes"
+      },
+      "range": {
+        "price": { "gt": 5 }
+      }
+    },
+    "tags": ["footwear", "sale-alert"]
+  }'
+```
+
+**Add a rule using SQL query syntax:**
+
+```bash
+curl -X PUT http://localhost:9308/pq/pq_rules/doc/2 \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": {
+      "ql": "@title bag"
+    },
+    "filters": "price > 10",
+    "tags": ["accessories"]
+  }'
+```
+
+```json Response
+{
+  "table": "pq_rules",
+  "_id": 1,
+  "created": true,
+  "result": "created",
+  "status": 201
+}
+```
+
+---
+
+### POST /pq/{table}/search
+
+Checks a document (or multiple documents) against all stored percolate rules
+and returns which rules matched.
+
+```
+POST /pq/{table}/search
+```
+
+<ParamField path="table" type="string" required>
+  Name of the percolate table.
+</ParamField>
+
+<ParamField body="query" type="object" required>
+  The document to match against stored rules. Use `"percolate"` with a `"document"` object.
+</ParamField>
+
+<ParamField body="query.percolate.document" type="object">
+  The document fields to test against the stored rules.
+</ParamField>
+
+<ParamField body="query.percolate.documents" type="array">
+  Array of document objects to test in a single request.
+</ParamField>
+
+#### Response
+
+<ResponseField name="hits.hits" type="array">
+  Array of matching rules. Each item has `_id` (rule ID), `_score`, and
+  `_source` (rule fields: `query`, `filters`, `tags`).
+</ResponseField>
+
+<ResponseField name="hits.total" type="integer">
+  Total number of rules that matched.
+</ResponseField>
+
+#### Examples
+
+**Match a single document:**
+
+```bash
+curl -X POST http://localhost:9308/pq/pq_rules/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": {
+      "percolate": {
+        "document": {
+          "title": "New running shoes on sale",
+          "price": 49.99
+        }
+      }
+    }
+  }'
+```
+
+```json Response
+{
+  "took": 1,
+  "timed_out": false,
+  "hits": {
+    "total": 2,
+    "hits": [
+      {
+        "_id": 1,
+        "_score": 1,
+        "_source": {
+          "query": { "match": { "title": "shoes" } },
+          "tags": "footwear,sale-alert"
+        }
+      },
+      {
+        "_id": 2,
+        "_score": 1,
+        "_source": {
+          "query": { "ql": "@title bag" },
+          "filters": "price > 10",
+          "tags": "accessories"
+        }
+      }
+    ]
+  }
+}
+```
+
+**Match multiple documents in one request:**
+
+```bash
+curl -X POST http://localhost:9308/pq/pq_rules/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": {
+      "percolate": {
+        "documents": [
+          { "title": "leather shoes", "price": 89.00 },
+          { "title": "canvas backpack", "price": 35.00 }
+        ]
+      }
+    }
+  }'
+```
+
+---
+
+## Common administrative SQL via /cli
+
+These are frequently used SQL commands for managing Manticore, all executable
+via the `/cli` endpoint.
+
+<AccordionGroup>
+  <Accordion title="Table management">
+    ```sql
+    -- List all tables
+    SHOW TABLES;
+
+    -- Show table schema
+    DESCRIBE products;
+
+    -- Create a real-time table
+    CREATE TABLE products (
+        title text,
+        description text,
+        price float,
+        brand_id integer,
+        tags multi
+    );
+
+    -- Drop a table
+    DROP TABLE IF EXISTS products;
+
+    -- Empty a table (faster than DELETE)
+    TRUNCATE TABLE products;
+    ```
+  </Accordion>
+
+  <Accordion title="Server status and diagnostics">
+    ```sql
+    -- Server status counters
+    SHOW STATUS;
+
+    -- Active queries
+    SHOW THREADS;
+
+    -- Table statistics
+    SHOW INDEX products STATUS;
+
+    -- Variable values
+    SHOW VARIABLES;
+
+    -- Set a session variable
+    SET GLOBAL max_matches = 50000;
+    ```
+  </Accordion>
+
+  <Accordion title="Percolate table management">
+    ```sql
+    -- Create a percolate table
+    CREATE TABLE pq_alerts TYPE='percolate';
+
+    -- List all stored rules
+    SELECT * FROM pq_alerts;
+
+    -- Delete a rule by ID
+    DELETE FROM pq_alerts WHERE id = 5;
+
+    -- Delete rules by tag
+    DELETE FROM pq_alerts WHERE tags = 'deprecated';
+    ```
+  </Accordion>
+
+  <Accordion title="Optimize and flush">
+    ```sql
+    -- Optimize an RT table (merge disk chunks)
+    OPTIMIZE INDEX products;
+
+    -- Flush RT table ram chunk to disk
+    FLUSH RAMCHUNK products;
+
+    -- Flush all attributes to disk
+    FLUSH ATTRIBUTES;
+    ```
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,328 @@
+---
+title: "Server Configuration"
+description: "Configure Manticore Search using the config file structure, searchd settings, connection options, and scripted dynamic configuration."
+---
+
+Manticore Search is configured through a plain-text config file (usually `/etc/manticoresearch/manticore.conf`). The file is divided into named sections, each controlling a different aspect of the server.
+
+## Config file structure
+
+A typical Manticore config file contains three top-level sections:
+
+- `searchd` — server process settings (ports, paths, limits)
+- `common` — shared settings like plugin and lemmatizer paths
+- `table` (or `index`) — per-table definitions (used in plain mode only)
+
+```ini
+common {
+    plugin_dir = /usr/local/lib/manticore/
+}
+
+searchd {
+    listen = 9306:mysql
+    listen = 9308:http
+    listen = 9312
+    log    = /var/log/manticore/searchd.log
+    query_log = /var/log/manticore/query.log
+    pid_file  = /run/manticore/searchd.pid
+    data_dir  = /var/lib/manticore
+}
+```
+
+<Note>
+When `data_dir` is set in the `searchd` section, Manticore runs in **RT mode** (real-time mode). Table schemas are managed online with SQL commands, and plain-table definitions in the config are not allowed.
+</Note>
+
+## Complete minimal config example
+
+```ini
+common {
+    plugin_dir = /usr/local/lib/manticore/
+}
+
+searchd {
+    listen   = 127.0.0.1:9306:mysql
+    listen   = 127.0.0.1:9308:http
+    listen   = 127.0.0.1:9312
+
+    log       = /var/log/manticore/searchd.log
+    query_log = /var/log/manticore/query.log
+    pid_file  = /run/manticore/searchd.pid
+    data_dir  = /var/lib/manticore
+
+    max_connections = 100
+    threads         = 4
+}
+```
+
+---
+
+## Configuration sections
+
+<AccordionGroup>
+
+<Accordion title="searchd — server settings">
+
+The `searchd` section controls the core behavior of the Manticore daemon.
+
+### Listen ports
+
+The `listen` directive specifies the IP address, port, and protocol to accept connections on. Multiple `listen` directives are supported.
+
+```ini
+listen = 9306:mysql       # MySQL protocol (default MySQL port)
+listen = 9308:http        # HTTP/HTTPS and inter-node API
+listen = 9312             # Binary API, HTTP, inter-node (multi-protocol)
+listen = 9443:https       # HTTPS-only port
+listen = 192.168.1.1:9320-9328:replication  # Replication port range
+```
+
+Default ports when no `listen` is configured:
+
+| Port | Protocol |
+|------|----------|
+| `9306` | MySQL clients |
+| `9308` | HTTP/HTTPS connections |
+| `9312` | Binary API and inter-node connections |
+
+**Listener suffixes:**
+
+- `_vip` — creates a dedicated thread, bypassing connection limits (useful for emergency access)
+- `_readonly` — accepts only read queries on this port
+
+```ini
+listen = 127.0.0.1:9307:mysql_readonly   # read-only MySQL port
+listen = 127.0.0.1:9306:mysql_vip        # VIP maintenance port
+```
+
+### Core path settings
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `data_dir` | Data directory for RT mode; enables RT mode when set | — |
+| `log` | Path to the server log file | `searchd.log` |
+| `query_log` | Path to the query log file | (disabled) |
+| `pid_file` | Path to the PID file | — |
+| `binlog_path` | Directory for binary log files | `<data_dir>/binlog/` |
+
+```ini
+data_dir  = /var/lib/manticore
+log       = /var/log/manticore/searchd.log
+query_log = /var/log/manticore/query.log
+pid_file  = /run/manticore/searchd.pid
+```
+
+### Thread and connection settings
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `threads` | Number of worker threads (thread pool size) | number of CPU cores |
+| `max_connections` | Max simultaneous client connections | unlimited |
+| `max_threads_per_query` | Max threads a single query may use | `threads` |
+| `net_workers` | Number of network threads | `1` |
+| `jobs_queue_size` | Max queued jobs | unlimited |
+
+```ini
+threads             = 8
+max_connections     = 200
+max_threads_per_query = 4
+```
+
+### Network throttle settings
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `net_throttle_accept` | Clients accepted per network loop iteration | `0` (unlimited) |
+| `net_throttle_action` | Requests processed per network loop iteration | `0` (unlimited) |
+| `network_timeout` | Read/write timeout for client connections | `5s` |
+| `client_timeout` | Max idle time on persistent connections | `5m` |
+
+### Binary log settings
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `binlog_flush` | Flush/sync mode: `0`=per second, `1`=per transaction, `2`=write per tx, sync per second | `2` |
+| `binlog_max_log_size` | Max size of a single binlog file | `256M` |
+| `binlog_common` | `0`=separate file per table, `1`=single shared file | `0` |
+
+### Table compaction settings
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `auto_optimize` | `0`=disabled, `1`=enabled, `N`=multiply threshold by N | `1` |
+| `optimize_cutoff` | Default target disk chunk count after OPTIMIZE | `cpu_cores * 2` |
+| `rt_merge_iops` | Max I/O ops per second during OPTIMIZE | `0` (unlimited) |
+| `rt_merge_maxiosize` | Max I/O size per operation during OPTIMIZE | `0` (unlimited) |
+
+### Replication settings
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `server_id` | Unique node ID for replication (0–127) | auto (MAC-based) |
+| `node_address` | Advertised IP for replication | replication listen address |
+| `replication_connect_timeout` | Timeout for connecting to a remote node | `1000ms` |
+| `replication_query_timeout` | Timeout for a remote node query during replication | `3000ms` |
+| `replication_retry_count` | How many times to retry failed replication queries | `3` |
+
+</Accordion>
+
+<Accordion title="common — shared settings">
+
+The `common` section defines settings shared across the server regardless of tables.
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `plugin_dir` | Directory for UDF (user-defined function) libraries | `/usr/local/lib/manticore/` |
+| `lemmatizer_base` | Base path for lemmatizer dictionaries | `/usr/share/manticore` |
+| `json_autoconv_keynames` | Auto-convert JSON key names (e.g., `lowercase`) | (disabled) |
+| `json_autoconv_numbers` | Detect and convert numeric strings in JSON to numbers | `0` |
+| `on_json_attr_error` | Action on JSON format errors: `ignore_attr` or `fail_index` | `ignore_attr` |
+| `progressive_merge` | Merge RT disk chunks from smallest to largest | `1` (enabled) |
+
+```ini
+common {
+    plugin_dir     = /usr/local/lib/manticore/
+    lemmatizer_base = /usr/share/manticore/
+}
+```
+
+</Accordion>
+
+<Accordion title="table — per-table definitions (plain mode)">
+
+In **plain mode** (no `data_dir` set), you define tables directly in the config file. Each table has its own section.
+
+```ini
+table products {
+    type   = rt
+    path   = /var/lib/manticore/products
+
+    rt_field        = title
+    rt_field        = description
+    rt_attr_uint    = price
+    rt_attr_string  = category
+}
+```
+
+<Note>
+Plain-mode table definitions in the config are not used in RT mode. In RT mode, create tables with `CREATE TABLE` SQL statements.
+</Note>
+
+**Table section settings that can also be set in `searchd` as instance-wide defaults:**
+
+- `access_plain_attrs` — how to access plain attribute files (default: `mmap_preread`)
+- `access_blob_attrs` — how to access blob attribute files (default: `mmap_preread`)
+- `access_doclists` — how to access doclist files (default: `file`)
+- `access_hitlists` — how to access hitlist files (default: `file`)
+
+Per-table directives always override instance-wide defaults.
+
+</Accordion>
+
+<Accordion title="Config inheritance (plain mode)">
+
+In plain mode, `source` and `table` (or `index`) sections support inheritance. A child section can inherit all settings from a parent and override specific values.
+
+```ini
+source base_src {
+    type = mysql
+    sql_host = localhost
+    sql_user = manticore
+    sql_pass = secret
+    sql_db   = myapp
+}
+
+source products_src : base_src {
+    sql_query = SELECT id, title, price FROM products
+}
+
+source orders_src : base_src {
+    sql_query = SELECT id, total, status FROM orders
+}
+
+table base_tbl {
+    type     = plain
+    morphology = stem_en
+}
+
+table products : base_tbl {
+    source = products_src
+    path   = /var/lib/manticore/products
+}
+
+table orders : base_tbl {
+    source = orders_src
+    path   = /var/lib/manticore/orders
+}
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Scripted configuration
+
+Manticore supports **shebang syntax** in config files, allowing you to generate configuration dynamically using any scripting language. The file is executed as a script; its output is used as the actual configuration.
+
+<Note>
+Scripted configuration is not available on Windows.
+</Note>
+
+The config is re-executed every time it is read, not only at startup. This allows for dynamic changes without a server restart.
+
+**Example using PHP to generate multiple tables and include external config files:**
+
+```php
+#!/usr/bin/php
+<?php
+// Generate 6 RT tables dynamically
+for ($i = 1; $i <= 6; $i++) { ?>
+table test_<?=$i?> {
+    type     = rt
+    path     = /var/lib/manticore/data/test_<?=$i?>
+    rt_field = subject
+    rt_attr_uint = views
+}
+<?php } ?>
+
+<?php
+// Include all .conf files from a drop-in directory
+$confd = '/etc/manticore.conf.d/';
+foreach (scandir($confd) as $file) {
+    $fp = new SplFileInfo($confd . $file);
+    if ($fp->getExtension() === 'conf') {
+        include $confd . $file;
+    }
+}
+?>
+```
+
+The `manticore-backup` tool also supports dynamic config files; pass multiple `--config` flags if your config is split across files.
+
+**Use cases for scripted configuration:**
+
+- Generate tables by querying a database at startup
+- Modify settings based on environment variables or external flags
+- Include per-service config fragments from a `conf.d`-style directory
+- Switch between staging and production data paths without changing the main config
+
+---
+
+## Setting variables at runtime
+
+Some `searchd` settings can be changed without restarting the server using the `SET GLOBAL` statement:
+
+```sql
+SET GLOBAL query_log_format = plain;
+SET GLOBAL auto_optimize = 0;
+SET GLOBAL max_threads_per_query = 4;
+SET GLOBAL parallel_chunk_merges = 2;
+```
+
+Changes made with `SET GLOBAL` apply immediately but are not persisted to the config file. To persist them across restarts, also update the config file, or use the `sphinxql_state` option to auto-save SQL state:
+
+```ini
+sphinxql_state = /var/lib/manticore/uservars.sql
+```

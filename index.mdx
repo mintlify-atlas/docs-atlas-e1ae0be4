@@ -1,97 +1,93 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Manticore Search Documentation"
+description: "An open-source, high-performance search database with SQL-first full-text search, vector search, and real-time indexing — a fast alternative to Elasticsearch."
 ---
 
-## Setting up
+Manticore Search is a fast, open-source database purpose-built for search. It provides SQL-first full-text search, vector (KNN) search, columnar storage, and real-time indexing — all in a single system written in C++.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quick-start">
+    Install Manticore and run your first search query in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Install on Ubuntu, Debian, CentOS, Windows, macOS, or Docker.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Full-Text Search" icon="magnifying-glass" href="/searching/full-text-search">
+    Explore full-text operators, ranking, highlighting, and spell correction.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="HTTP JSON API" icon="code" href="/api/overview">
+    Use the REST API to search and manage data from any language.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why Manticore Search?
 
-Everything you need to create world-class documentation.
+Manticore delivers exceptional performance across dataset sizes:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+- **182x faster** than MySQL for small data full-text search
+- **29x faster** than Elasticsearch for log analytics
+- **5x faster** than Elasticsearch for medium-size datasets
+- Starts in milliseconds, uses ~40MB RAM for an empty instance
 
-## Need inspiration?
+<CardGroup cols={2}>
+  <Card title="Tables & Data Types" icon="table" href="/tables/overview">
+    Learn about real-time, plain, distributed, and percolate tables.
+  </Card>
+  <Card title="Vector Search (KNN)" icon="brain" href="/searching/vector-search">
+    Perform nearest-neighbor searches for semantic and hybrid search.
+  </Card>
+  <Card title="Replication & HA" icon="server" href="/operations/replication-ha">
+    Set up multi-master replication with built-in load balancing.
+  </Card>
+  <Card title="Integrations" icon="plug" href="/integrations/overview">
+    Connect with Kafka, Logstash, Grafana, Kibana, and more.
+  </Card>
+</CardGroup>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Get started in 3 steps
+
+<Steps>
+  <Step title="Install Manticore Search">
+    Install via your preferred method — Docker, APT/YUM repository, Homebrew, or a direct download.
+
+    ```bash
+    docker run --name manticore -p9306:9306 -p9308:9308 -d manticoresearch/manticore
+    ```
+  </Step>
+  <Step title="Create a table and insert data">
+    Connect via MySQL client or HTTP and create your first table:
+
+    ```sql
+    CREATE TABLE products(title text, price float) morphology='stem_en';
+    INSERT INTO products(title, price) VALUES ('Laptop Pro 15', 1299.99), ('Wireless Mouse', 29.99);
+    ```
+  </Step>
+  <Step title="Run your first search">
+    Query with full-text search and get highlighted results:
+
+    ```sql
+    SELECT id, highlight(), price FROM products WHERE MATCH('laptop pro');
+    ```
+  </Step>
+</Steps>
+
+## Key capabilities
+
+<CardGroup cols={2}>
+  <Card title="NLP & Tokenization" icon="language" href="/tables/nlp-tokenization">
+    Stemming, lemmatization, stopwords, synonyms, and Chinese segmentation.
+  </Card>
+  <Card title="Faceted & Geo Search" icon="filter" href="/searching/faceted-geo-search">
+    Filter by categories and find nearby locations with geo-spatial queries.
+  </Card>
+  <Card title="Backup & Restore" icon="shield" href="/operations/backup-restore">
+    Built-in backup tools with S3-compatible storage support.
+  </Card>
+  <Card title="Client SDKs" icon="brackets-curly" href="/clients/overview">
+    Official clients for PHP, Python, JavaScript, Java, Go, Rust, and more.
+  </Card>
+</CardGroup>
+
+<Note>
+Manticore Search is SQL-first and supports the MySQL protocol. You can use any MySQL client — including `mysql` CLI, HeidiSQL, or DBeaver — to connect and query.
+</Note>

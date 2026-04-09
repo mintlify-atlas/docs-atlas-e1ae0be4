@@ -1,0 +1,358 @@
+---
+title: "JavaScript & TypeScript clients"
+description: "Install, connect, and run full CRUD operations with the official Manticore Search JavaScript and TypeScript clients."
+---
+
+Manticore provides two npm packages for JavaScript environments:
+
+- **`manticoresearch`** — CommonJS/Node.js client
+- **`manticoresearch-ts`** — TypeScript client with full type definitions
+
+Both expose the same `IndexApi`, `SearchApi`, and `UtilsApi` interface, and all operations are `async`/`await` friendly.
+
+**GitHub:** [manticoresoftware/manticoresearch-javascript](https://github.com/manticoresoftware/manticoresearch-javascript) · [manticoresoftware/manticoresearch-typescript](https://github.com/manticoresoftware/manticoresearch-typescript)
+
+## Installation
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```bash
+    npm install manticoresearch
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```bash
+    npm install manticoresearch-ts
+    ```
+  </Tab>
+</Tabs>
+
+## Connect to Manticore
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    var Manticoresearch = require('manticoresearch');
+
+    var client = new Manticoresearch.ApiClient();
+    client.basePath = "http://127.0.0.1:9308";
+
+    var indexApi  = new Manticoresearch.IndexApi(client);
+    var searchApi = new Manticoresearch.SearchApi(client);
+    var utilsApi  = new Manticoresearch.UtilsApi(client);
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```typescript
+    import {
+      Configuration,
+      IndexApi,
+      SearchApi,
+      UtilsApi,
+    } from "manticoresearch-ts";
+
+    const config = new Configuration({ basePath: 'http://localhost:9308' });
+
+    const indexApi  = new IndexApi(config);
+    const searchApi = new SearchApi(config);
+    const utilsApi  = new UtilsApi(config);
+    ```
+  </Tab>
+</Tabs>
+
+## Full CRUD example
+
+<Tabs>
+  <Tab title="JavaScript">
+    ```javascript
+    var Manticoresearch = require('manticoresearch');
+
+    var client = new Manticoresearch.ApiClient();
+    client.basePath = "http://127.0.0.1:9308";
+
+    var indexApi  = new Manticoresearch.IndexApi(client);
+    var searchApi = new Manticoresearch.SearchApi(client);
+    var utilsApi  = new Manticoresearch.UtilsApi(client);
+
+    (async () => {
+      // Create table
+      await utilsApi.sql("create table products(title text, price float) morphology='stem_en'");
+
+      // Insert documents
+      await indexApi.insert({"table": "products", "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}});
+      await indexApi.insert({"table": "products", "doc": {"title": "microfiber sheet set",      "price": 19.99}});
+      await indexApi.insert({"table": "products", "doc": {"title": "Pet Hair Remover Glove",     "price":  7.99}});
+
+      // Search with highlighting
+      const res = await searchApi.search({
+        "table":     "products",
+        "query":     {"query_string": "@title remove hair"},
+        "highlight": {"fields": ["title"]},
+      });
+      console.log(res);
+
+      // Update
+      await indexApi.update({"table": "products", "id": 1513686608316989452, "doc": {"price": 18.5}});
+
+      // Delete by range
+      await indexApi.delete({"table": "products", "query": {"range": {"price": {"lte": 10}}}});
+    })();
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```typescript
+    import {
+      Configuration,
+      IndexApi,
+      SearchApi,
+      UtilsApi,
+    } from "manticoresearch-ts";
+
+    const config = new Configuration({ basePath: 'http://localhost:9308' });
+
+    const indexApi  = new IndexApi(config);
+    const searchApi = new SearchApi(config);
+    const utilsApi  = new UtilsApi(config);
+
+    async function main() {
+      // Create table
+      await utilsApi.sql("create table products(title text, price float) morphology='stem_en'");
+
+      // Insert documents
+      await indexApi.insert({ index: 'products', id: 1, doc: { title: 'Crossbody Bag with Tassel', price: 19.85 } });
+      await indexApi.insert({ index: 'products', id: 2, doc: { title: 'microfiber sheet set',      price: 19.99 } });
+      await indexApi.insert({ index: 'products', id: 3, doc: { title: 'Pet Hair Remover Glove',     price:  7.99 } });
+
+      // Search with highlighting
+      const res = await searchApi.search({
+        index:     'products',
+        query:     { query_string: '@title remove hair' },
+        highlight: { fields: ['title'] },
+      });
+      console.log(res);
+
+      // Update
+      await indexApi.update({ index: 'products', id: 1, doc: { price: 18.5 } });
+
+      // Delete by match
+      await indexApi.delete({ index: 'products', query: { match: { '*': 'Tassel' } } });
+    }
+
+    main();
+    ```
+  </Tab>
+</Tabs>
+
+## Search response example
+
+```javascript
+{
+  hits: {
+    hits: [
+      {
+        _id: 1513686608316989452,
+        _score: 1680,
+        _source: { title: 'Pet Hair Remover Glove', price: 7.99 },
+        highlight: { title: [ 'Pet <b>Hair Remover</b> Glove' ] },
+      },
+    ],
+    total: 1,
+  },
+  timed_out: false,
+  took: 0,
+}
+```
+
+## API classes
+
+### IndexApi
+
+| Method | Description |
+|---|---|
+| `insert(body)` | Insert a single document |
+| `update(body)` | Update an existing document by ID |
+| `delete(body)` | Delete documents by ID or query |
+| `bulk(body)` | Bulk insert/update/delete in one request |
+| `replace(body)` | Insert or replace a document |
+
+### SearchApi
+
+| Method | Description |
+|---|---|
+| `search(body)` | Full-text and attribute search |
+
+### UtilsApi
+
+| Method | Description |
+|---|---|
+| `sql(query)` | Execute any SQL statement over HTTP |
+
+## Other language SDKs
+
+<AccordionGroup>
+  <Accordion title="Java">
+    **GitHub:** [manticoresoftware/manticoresearch-java](https://github.com/manticoresoftware/manticoresearch-java)
+
+    Add the dependency to your `pom.xml`:
+
+    ```xml
+    <dependency>
+      <groupId>com.manticoresearch</groupId>
+      <artifactId>manticoresearch</artifactId>
+      <version>LATEST</version>
+    </dependency>
+    ```
+
+    Connect and use the API:
+
+    ```java
+    import com.manticoresearch.client.ApiClient;
+    import com.manticoresearch.client.Configuration;
+    import com.manticoresearch.client.api.IndexApi;
+    import com.manticoresearch.client.api.SearchApi;
+    import com.manticoresearch.client.api.UtilsApi;
+    import com.manticoresearch.client.model.InsertDocumentRequest;
+    import java.util.HashMap;
+
+    ApiClient client = Configuration.getDefaultApiClient();
+    client.setBasePath("http://127.0.0.1:9308");
+
+    IndexApi  indexApi  = new IndexApi(client);
+    SearchApi searchApi = new SearchApi(client);
+    UtilsApi  utilsApi  = new UtilsApi(client);
+
+    // Create table
+    utilsApi.sql("create table products(title text, price float) morphology='stem_en'", true);
+
+    // Insert a document
+    InsertDocumentRequest newdoc = new InsertDocumentRequest();
+    HashMap<String, Object> doc = new HashMap<>();
+    doc.put("title", "Crossbody Bag with Tassel");
+    doc.put("price", 19.85);
+    newdoc.index("products").setDoc(doc);
+    indexApi.insert(newdoc);
+
+    // Search
+    HashMap<String, Object> query = new HashMap<>();
+    query.put("query_string", "@title remove hair");
+    HashMap<String, Object> highlight = new HashMap<>();
+    highlight.put("fields", new String[]{"title"});
+
+    var searchRequest = new com.manticoresearch.client.model.SearchRequest();
+    searchRequest.setIndex("products");
+    searchRequest.setQuery(query);
+    searchRequest.setHighlight(highlight);
+    searchApi.search(searchRequest);
+    ```
+  </Accordion>
+
+  <Accordion title="Go">
+    **GitHub:** [manticoresoftware/manticoresearch-go](https://github.com/manticoresoftware/manticoresearch-go)
+
+    Add the module:
+
+    ```bash
+    go get github.com/manticoresoftware/manticoresearch-go
+    ```
+
+    Connect and use the API:
+
+    ```go
+    package main
+
+    import (
+        "context"
+        manticoreclient "github.com/manticoresoftware/manticoresearch-go"
+    )
+
+    func main() {
+        configuration := manticoreclient.NewConfiguration()
+        configuration.Servers[0].URL = "http://localhost:9308"
+        apiClient := manticoreclient.NewAPIClient(configuration)
+
+        ctx := context.Background()
+
+        // Create table
+        apiClient.UtilsAPI.Sql(ctx).
+            Body("create table products(title text, price float) morphology='stem_en'").
+            Execute()
+
+        // Insert documents
+        indexDoc := map[string]interface{}{"title": "Crossbody Bag with Tassel", "price": 19.85}
+        indexReq := manticoreclient.NewInsertDocumentRequest("products", indexDoc)
+        indexReq.SetId(1)
+        apiClient.IndexAPI.Insert(ctx).InsertDocumentRequest(*indexReq).Execute()
+
+        // Search
+        searchRequest := manticoreclient.NewSearchRequest("products")
+        query := map[string]interface{}{"query_string": "@title remove hair"}
+        searchRequest.SetQuery(query)
+
+        highlightField := manticoreclient.NewHighlightField("title")
+        fields := []interface{}{highlightField}
+        highlight := manticoreclient.NewHighlight()
+        highlight.SetFields(fields)
+        searchRequest.SetHighlight(highlight)
+
+        apiClient.SearchAPI.Search(ctx).SearchRequest(*searchRequest).Execute()
+
+        // Update
+        updDoc := map[string]interface{}{"price": 18.5}
+        updRequest := manticoreclient.NewUpdateDocumentRequest("products", updDoc)
+        updRequest.SetId(1)
+        apiClient.IndexAPI.Update(ctx).UpdateDocumentRequest(*updRequest).Execute()
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="C# / .NET">
+    **GitHub:** [manticoresoftware/manticoresearch-net](https://github.com/manticoresoftware/manticoresearch-net)
+
+    Install via NuGet:
+
+    ```bash
+    dotnet add package ManticoreSearch
+    ```
+
+    Connect and use the API:
+
+    ```csharp
+    using System.Net.Http;
+    using ManticoreSearch.Client;
+    using ManticoreSearch.Api;
+    using ManticoreSearch.Model;
+
+    var config            = new Configuration { BasePath = "http://localhost:9308" };
+    var httpClient        = new HttpClient();
+    var httpClientHandler = new HttpClientHandler();
+
+    var indexApi  = new IndexApi(httpClient, config, httpClientHandler);
+    var searchApi = new SearchApi(httpClient, config, httpClientHandler);
+    var utilsApi  = new UtilsApi(httpClient, config, httpClientHandler);
+
+    // Create table
+    utilsApi.Sql("create table products(title text, price float) morphology='stem_en'", true);
+
+    // Insert documents
+    var doc = new Dictionary<string, object>
+    {
+        { "title", "Crossbody Bag with Tassel" },
+        { "price", 19.85 },
+    };
+    var insertRequest = new InsertDocumentRequest(index: "products", doc: doc);
+    indexApi.Insert(insertRequest);
+
+    // Search with highlighting
+    object query    = new { query_string = "@title remove hair" };
+    var searchRequest = new SearchRequest("products", query);
+    var highlight   = new Highlight { Fieldnames = new List<string> { "title" } };
+    searchRequest.Highlight = highlight;
+    var searchResponse = searchApi.Search(searchRequest);
+
+    // Update
+    var updateDoc  = new Dictionary<string, object> { { "price", 18.5 } };
+    var updateRequest = new UpdateDocumentRequest(index: "products", id: 1513686608316989452L, doc: updateDoc);
+    indexApi.Update(updateRequest);
+    ```
+  </Accordion>
+</AccordionGroup>

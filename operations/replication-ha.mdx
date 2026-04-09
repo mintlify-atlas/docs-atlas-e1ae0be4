@@ -1,0 +1,380 @@
+---
+title: "Replication & High Availability"
+description: "Set up multi-master replication with Galera, build high-availability clusters, configure distributed tables for load balancing, and recover from node failures."
+---
+
+Manticore Search provides several complementary tools for building highly available, scalable search clusters:
+
+- **Replication** — Galera-based multi-master replication for data safety
+- **Distributed tables** — query sharding across multiple nodes
+- **Mirroring** — redundant agents for high availability
+- **Load balancing** — intelligent request distribution across mirrors
+
+---
+
+## Galera-based multi-master replication
+
+Manticore replication is powered by the [Galera library](https://github.com/codership/galera) and provides:
+
+- **True multi-master** — read and write to any node at any time
+- **Virtually synchronous replication** — no replica lag, no data loss after a node crash
+- **Hot standby** — no downtime during failover (no failover needed)
+- **Tightly coupled** — all nodes hold the same data; diverged state is not allowed
+- **Automatic node provisioning** — new nodes receive data automatically on join
+- **Detection and eviction** of unreliable nodes
+
+Replication is supported for `rt`, `percolate`, and `distributed` tables on Linux and macOS.
+
+<Note>
+Replication is not available on native Windows binaries. Install Manticore via WSL (Windows Subsystem for Linux) if you need replication on Windows.
+</Note>
+
+### Prerequisites
+
+Before setting up replication:
+
+1. Set `data_dir` in the `searchd` section (replication requires RT mode).
+2. Add a `listen` directive with an IP address accessible by other nodes.
+3. Define a replication port range for inter-node communication.
+4. Optionally, set a unique `server_id` (0–127) for each node.
+
+```ini
+searchd {
+    listen   = 9312
+    listen   = 192.168.1.101:9360-9370:replication
+    data_dir = /var/lib/manticore/
+    server_id = 1
+}
+```
+
+<Note>
+At least 2 ports are required in the replication port range. Manticore picks free ports from the range only when replication starts — it does not listen on them at startup.
+</Note>
+
+---
+
+## Setting up a cluster
+
+<Steps>
+
+<Step title="Configure the first node">
+
+Edit `manticore.conf` on your first node to include a replication listener and a `data_dir`:
+
+```ini
+searchd {
+    listen   = 9312
+    listen   = 192.168.1.101:9360-9370:replication
+    data_dir = /var/lib/manticore/
+    server_id = 1
+    log      = /var/log/manticore/searchd.log
+    pid_file = /run/manticore/searchd.pid
+}
+```
+
+Start Manticore Search:
+
+```bash
+systemctl start manticore
+```
+
+</Step>
+
+<Step title="Create the cluster on the first node">
+
+Connect via MySQL client and create a named cluster:
+
+```sql
+CREATE CLUSTER posts
+```
+
+You can also specify a custom path (required for a second cluster on the same node) and pre-declare nodes:
+
+```sql
+CREATE CLUSTER click_query '/var/data/click_query/' as path
+
+CREATE CLUSTER click_query '/var/data/click_query/' as path,
+  'mirror1:9312,mirror2:9312,mirror3:9312' as nodes
+```
+
+</Step>
+
+<Step title="Add existing tables to the cluster">
+
+Add local RT or percolate tables to the cluster. The tables are distributed to all other nodes automatically:
+
+```sql
+ALTER CLUSTER posts ADD pq_title
+ALTER CLUSTER posts ADD pq_clicks
+```
+
+Once added, all write operations on a clustered table must use the `cluster_name:table_name` syntax:
+
+```sql
+INSERT INTO posts:pq_title VALUES (3, 'test me')
+```
+
+Read operations can use the plain table name or the prefixed name (the prefix is ignored for reads):
+
+```sql
+SELECT * FROM pq_title
+SELECT * FROM posts:pq_title
+```
+
+</Step>
+
+<Step title="Join additional nodes to the cluster">
+
+On each additional node, ensure the config has a replication listener and matching `data_dir`, then connect and join:
+
+```sql
+JOIN CLUSTER posts AT '192.168.1.101:9312'
+```
+
+`JOIN CLUSTER` is synchronous — it returns only after the node has received all data and is fully in sync.
+
+For multiple clusters on one node, specify the path:
+
+```sql
+JOIN CLUSTER c2 AT '127.0.0.1:10201' 'c2' as path
+```
+
+When nodes span multiple network segments or data centers, you can join by providing the full node list:
+
+```sql
+JOIN CLUSTER click_query
+  'mirror1:9312;mirror2:9312;mirror3:9312' as nodes
+```
+
+<Note>
+The maximum hostname length for `JOIN CLUSTER` is 253 characters. Each node in a cluster must have a unique `server_id`. A duplicate `server_id` will cause `JOIN` to fail.
+</Note>
+
+</Step>
+
+<Step title="Verify cluster status">
+
+Check the cluster state on any node:
+
+```sql
+SHOW STATUS
+```
+
+Key output fields:
+
+| Field | Description |
+|-------|-------------|
+| `cluster_post_status` | `primary`, `non_primary`, or `disconnected` |
+| `cluster_post_node_state` | `synced`, `donor`, `joining`, `closed`, `destroyed` |
+| `cluster_post_size` | Number of nodes currently in the cluster |
+| `cluster_post_indexes` | Comma-separated list of replicated tables |
+| `cluster_post_nodes_set` | Nodes saved for cluster rejoin on restart |
+| `cluster_post_nodes_view` | All currently visible active nodes |
+| `cluster_post_sst_total` | SST progress (0–100) when a node is syncing |
+
+</Step>
+
+</Steps>
+
+---
+
+## Managing a cluster
+
+### Removing a table from a cluster
+
+`DROP` removes the table from replication; the data files remain intact on all nodes as a local (non-replicated) table:
+
+```sql
+ALTER CLUSTER posts DROP weekly_index
+```
+
+After dropping, write statements use the plain table name without a cluster prefix:
+
+```sql
+INSERT INTO weekly_index VALUES (...)
+```
+
+### Updating the node list
+
+After adding or removing nodes, update the persisted node list so nodes can rejoin after a restart:
+
+```sql
+ALTER CLUSTER posts UPDATE nodes
+```
+
+### Adjusting Galera parameters at runtime
+
+Any Galera parameter can be tuned at runtime:
+
+```sql
+SET CLUSTER posts GLOBAL 'pc.bootstrap' = 1
+```
+
+---
+
+## Cluster states and diverged nodes
+
+If all nodes show a `non-primary` state (due to a network split or quorum loss), identify the node with the highest `last_committed` value and promote it:
+
+```sql
+SET CLUSTER posts GLOBAL 'pc.bootstrap' = 1
+```
+
+The other nodes will reconnect and re-synchronize from the promoted node.
+
+<Warning>
+Run `pc.bootstrap = 1` on only one node. If you run it on multiple nodes simultaneously, you will create two separate clusters that will not automatically rejoin.
+</Warning>
+
+---
+
+## Node failure recovery scenarios
+
+<AccordionGroup>
+
+<Accordion title="Single node stopped cleanly">
+The cluster automatically reduces its size and recalculates quorum. When the stopped node restarts, it rejoins automatically. If the Galera write-set cache (`gcache.size`) still contains the missed transactions, an incremental state transfer (IST) is used. Otherwise, a full snapshot state transfer (SST) occurs.
+</Accordion>
+
+<Accordion title="Two nodes stopped, one node running">
+The single remaining node (C) forms the primary component and continues serving writes. Nodes A and B can be started normally and will receive a state transfer from node C.
+</Accordion>
+
+<Accordion title="All nodes stopped cleanly">
+Each node writes its last transaction number into `grastate.dat` with `safe_to_bootstrap: 1` on the most advanced node. Start the most advanced node first using the `--new-cluster` flag:
+
+```bash
+# Linux (via systemd wrapper)
+manticore_new_cluster
+
+# Direct
+searchd --new-cluster
+```
+
+After this node starts and forms the cluster, start remaining nodes normally.
+</Accordion>
+
+<Accordion title="All nodes crashed (no clean shutdown)">
+The `grastate.dat` file may not contain a valid sequence number. Find the node with the most recent data and force-bootstrap:
+
+```bash
+manticore_new_cluster --force
+# or
+searchd --new-cluster-force
+```
+
+Start all other nodes normally after the force-bootstrapped node is running.
+</Accordion>
+
+<Accordion title="Network split (split-brain)">
+With an even number of nodes split across two groups, both groups lose quorum and stop accepting writes. To restore one group:
+
+```sql
+SET CLUSTER posts GLOBAL 'pc.bootstrap' = 1
+```
+
+Run this on only one group. After the network is restored, the other group will rejoin and resynchronize.
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## High availability with distributed tables
+
+For read scaling and high availability, Manticore supports **distributed tables** that route queries across multiple nodes using local and remote agents.
+
+### Mirroring
+
+Define mirrors (alternative agents) for a distributed table. The master automatically tracks each mirror's availability and response times:
+
+```ini
+table distributed_products {
+    type    = distributed
+    local   = products
+
+    # Two mirrors for remote shard — master picks the best one
+    agent   = 192.168.1.2:9312|192.168.1.3:9312:products_shard
+}
+```
+
+When a mirror is unavailable, the master automatically routes to a healthy mirror. The `ha_strategy` controls how mirrors are selected.
+
+### Load balancing strategies
+
+Configure `ha_strategy` to control how the master selects among mirrors:
+
+| Strategy | Description |
+|----------|-------------|
+| `random` (default) | Randomly selects a mirror |
+| `roundrobin` | Cycles through mirrors in order |
+| `nodeads` | Skips mirrors that have failed recently |
+| `noerrors` | Skips mirrors with recent errors |
+
+```ini
+searchd {
+    ha_period_karma  = 60   # stats window in seconds
+    ha_ping_interval = 1000 # mirror ping interval in ms
+}
+```
+
+The master pings mirrors during idle time to track their current status. Disable pings by setting `ha_ping_interval = 0`.
+
+### Retry behavior
+
+```ini
+searchd {
+    agent_retry_count = 3     # retries per query
+    agent_retry_delay = 500   # ms between retries
+}
+```
+
+With mirrors, `agent_retry_count` applies across all mirrors in aggregate. For example, 3 retries across 3 mirrors means up to 9 total attempts (3 per mirror on average with `roundrobin`).
+
+---
+
+## Optimizing clustered tables
+
+Auto-optimize runs on each node independently by default, which can cause SSTs (state snapshot transfers) when the resulting disk chunk structure diverges between nodes.
+
+To keep all nodes binary-identical:
+
+<Steps>
+
+<Step title="Disable auto-optimize">
+
+```ini
+searchd {
+    auto_optimize = 0
+}
+```
+
+</Step>
+
+<Step title="Remove the table from the cluster temporarily">
+
+```sql
+ALTER CLUSTER mycluster DROP myindex
+```
+
+</Step>
+
+<Step title="Run OPTIMIZE on one node">
+
+```sql
+OPTIMIZE TABLE myindex OPTION sync=1
+```
+
+</Step>
+
+<Step title="Re-add the table to the cluster">
+
+```sql
+ALTER CLUSTER mycluster ADD myindex
+```
+
+The optimized files are replicated to all other nodes. Any local changes on other nodes will be overwritten.
+
+</Step>
+
+</Steps>

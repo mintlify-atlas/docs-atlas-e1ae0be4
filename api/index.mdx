@@ -1,0 +1,522 @@
+---
+title: "Index API (CRUD)"
+description: "Reference for the Manticore Search document CRUD endpoints: /insert, /replace, /update, /delete, and /bulk."
+---
+
+The Index API provides endpoints for creating, replacing, updating, and deleting documents in Manticore Search real-time tables.
+
+<Note>
+All CRUD operations are supported only on **real-time (RT)** and **percolate** tables. Plain tables built from external sources cannot be modified via these endpoints.
+</Note>
+
+---
+
+## POST /insert
+
+Inserts a new document into a table. If a document with the same ID already exists, the insert is ignored (use `/replace` to overwrite).
+
+If the table does not exist, Manticore will attempt to create it automatically (requires [Manticore Buddy](https://github.com/manticoresoftware/manticoresearch-buddy)).
+
+### Request
+
+<ParamField body="table" type="string" required>
+  Name of the table to insert into.
+</ParamField>
+
+<ParamField body="id" type="integer">
+  Document ID. Omit or set to `0` to auto-generate an ID.
+</ParamField>
+
+<ParamField body="doc" type="object" required>
+  Object containing field names and values. Fields not provided default to
+  `0` (numeric) or `""` (text).
+</ParamField>
+
+### Response
+
+<ResponseField name="table" type="string">
+  Name of the table the document was inserted into.
+</ResponseField>
+
+<ResponseField name="_id" type="integer">
+  ID of the inserted document.
+</ResponseField>
+
+<ResponseField name="created" type="boolean">
+  `true` if the document was created.
+</ResponseField>
+
+<ResponseField name="result" type="string">
+  `"created"` on success.
+</ResponseField>
+
+<ResponseField name="status" type="integer">
+  HTTP status code: `201` on creation.
+</ResponseField>
+
+### Examples
+
+<CodeGroup>
+
+```bash curl
+curl -X POST http://localhost:9308/insert \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "id": 1,
+    "doc": {
+      "title": "Crossbody Bag with Tassel",
+      "price": 19.85
+    }
+  }'
+```
+
+```python Python
+index_api.insert({
+    "table": "products",
+    "id": 1,
+    "doc": {
+        "title": "Crossbody Bag with Tassel",
+        "price": 19.85
+    }
+})
+```
+
+```javascript JavaScript
+await indexApi.insert({
+    table: "products",
+    id: 1,
+    doc: { title: "Crossbody Bag with Tassel", price: 19.85 }
+});
+```
+
+</CodeGroup>
+
+```json Response
+{
+  "table": "products",
+  "_id": 1,
+  "created": true,
+  "result": "created",
+  "status": 201
+}
+```
+
+**Insert with auto-generated ID** (use `0` or omit `id`):
+
+```json
+POST /insert
+{
+  "table": "products",
+  "id": 0,
+  "doc": {
+    "title": "Yellow Bag"
+  }
+}
+```
+
+---
+
+## POST /replace
+
+Replaces an existing document by marking the previous document with the same
+ID as deleted and inserting a new one. If no document with the given ID
+exists, it behaves like an insert.
+
+Fields not provided in `doc` are set to their default values (unlike
+`/update`, which only changes the specified fields).
+
+### Request
+
+<ParamField body="table" type="string" required>
+  Name of the table.
+</ParamField>
+
+<ParamField body="id" type="integer" required>
+  ID of the document to replace.
+</ParamField>
+
+<ParamField body="doc" type="object" required>
+  Complete new document. All fields should be specified; missing fields will
+  default to `0` or `""`.
+</ParamField>
+
+### Response
+
+<ResponseField name="table" type="string">
+  Table name.
+</ResponseField>
+
+<ResponseField name="_id" type="integer">
+  Document ID.
+</ResponseField>
+
+<ResponseField name="result" type="string">
+  `"updated"` on success.
+</ResponseField>
+
+### Examples
+
+<CodeGroup>
+
+```bash curl
+curl -X POST http://localhost:9308/replace \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "id": 1,
+    "doc": {
+      "title": "Updated Crossbody Bag",
+      "price": 24.99
+    }
+  }'
+```
+
+```python Python
+index_api.replace({
+    "table": "products",
+    "id": 1,
+    "doc": {"title": "Updated Crossbody Bag", "price": 24.99}
+})
+```
+
+```javascript JavaScript
+await indexApi.replace({
+    table: "products",
+    id: 1,
+    doc: { title: "Updated Crossbody Bag", price: 24.99 }
+});
+```
+
+</CodeGroup>
+
+```json Response
+{
+  "table": "products",
+  "_id": 1,
+  "result": "updated"
+}
+```
+
+<Info>
+`/index` is an alias for `/replace` and behaves identically.
+</Info>
+
+---
+
+## POST /update
+
+Updates specific attribute values of an existing document without replacing
+the entire document. Only the fields specified in `doc` are changed.
+
+<Warning>
+Full-text fields and columnar attributes **cannot** be updated with `/update`.
+Use `/replace` to change full-text content.
+</Warning>
+
+Updating an attribute disables its secondary index. If maintaining secondary
+index continuity is important, use `/replace` instead.
+
+### Request
+
+<ParamField body="table" type="string" required>
+  Name of the table.
+</ParamField>
+
+<ParamField body="id" type="integer" required>
+  ID of the document to update.
+</ParamField>
+
+<ParamField body="doc" type="object" required>
+  Object with the attribute fields to update and their new values.
+</ParamField>
+
+<ParamField body="query" type="object">
+  Instead of updating by ID, update all documents matching this query. Uses
+  the same query DSL as `/search`.
+</ParamField>
+
+### Response
+
+<ResponseField name="table" type="string">
+  Table name.
+</ResponseField>
+
+<ResponseField name="updated" type="integer">
+  Number of documents updated.
+</ResponseField>
+
+### Examples
+
+<CodeGroup>
+
+```bash curl (update by ID)
+curl -X POST http://localhost:9308/update \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "id": 1,
+    "doc": {
+      "price": 15.00,
+      "enabled": 1
+    }
+  }'
+```
+
+```bash curl (update by query)
+curl -X POST http://localhost:9308/update \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "doc": { "enabled": 0 },
+    "query": {
+      "range": { "price": { "gt": 100 } }
+    }
+  }'
+```
+
+```python Python
+index_api.update({
+    "table": "products",
+    "id": 1,
+    "doc": {"price": 15.00}
+})
+```
+
+```javascript JavaScript
+await indexApi.update({
+    table: "products",
+    id: 1,
+    doc: { price: 15.00 }
+});
+```
+
+</CodeGroup>
+
+```json Response
+{
+  "table": "products",
+  "updated": 1
+}
+```
+
+---
+
+## POST /delete
+
+Deletes one or more documents from a table, either by ID or by a query.
+
+### Request
+
+<ParamField body="table" type="string" required>
+  Name of the table.
+</ParamField>
+
+<ParamField body="id" type="integer">
+  ID of a single document to delete.
+</ParamField>
+
+<ParamField body="query" type="object">
+  Delete all documents matching this query. Uses the same query DSL as
+  `/search`. Either `id` or `query` must be provided.
+</ParamField>
+
+### Response
+
+<ResponseField name="table" type="string">
+  Table name.
+</ResponseField>
+
+<ResponseField name="deleted" type="integer">
+  Number of documents deleted.
+</ResponseField>
+
+### Examples
+
+<CodeGroup>
+
+```bash curl (delete by ID)
+curl -X POST http://localhost:9308/delete \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "id": 1
+  }'
+```
+
+```bash curl (delete by query)
+curl -X POST http://localhost:9308/delete \
+  -H "Content-Type: application/json" \
+  -d '{
+    "table": "products",
+    "query": {
+      "match": { "*": "discontinued item" }
+    }
+  }'
+```
+
+```python Python
+index_api.delete({
+    "table": "products",
+    "query": { "match": { "*": "discontinued item" } }
+})
+```
+
+```javascript JavaScript
+await indexApi.delete({
+    table: "products",
+    query: { match: { "*": "discontinued item" } }
+});
+```
+
+</CodeGroup>
+
+```json Response
+{
+  "table": "products",
+  "deleted": 3
+}
+```
+
+<Tip>
+To remove **all** documents from a table, use `TRUNCATE TABLE` via the
+[CLI endpoint](/api/utils) — it is much faster than deleting by query.
+</Tip>
+
+---
+
+## POST /bulk
+
+Performs multiple insert, replace, update, or delete operations in a single
+request. The request body must be newline-delimited JSON (NDJSON), and the
+`Content-Type` header must be `application/x-ndjson`.
+
+Each line is a JSON object with a single key (`"insert"`, `"replace"`,
+`"update"`, or `"delete"`) wrapping the operation payload.
+
+Operations targeting the same table are grouped into a single transaction.
+When the table changes or an empty line is encountered, the current
+transaction is committed and a new one begins.
+
+<Note>
+`/bulk` does **not** support automatic table creation (auto schema). Use the
+Elasticsearch-compatible `/_bulk` endpoint or the SQL interface if you need
+auto schema.
+</Note>
+
+### Request format
+
+```
+POST /bulk
+Content-Type: application/x-ndjson
+
+{"insert": {"table": "products", "id": 1, "doc": {"title": "Bag A", "price": 19.85}}}
+{"insert": {"table": "products", "id": 2, "doc": {"title": "Bag B", "price": 24.99}}}
+{"delete": {"table": "products", "id": 99}}
+```
+
+Each line must contain exactly one operation. An empty line commits the
+previous batch.
+
+### Response
+
+<ResponseField name="errors" type="boolean">
+  `true` if any errors occurred.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Description of the error, if any.
+</ResponseField>
+
+<ResponseField name="current_line" type="integer">
+  Line number where execution stopped (or failed).
+</ResponseField>
+
+<ResponseField name="skipped_lines" type="integer">
+  Number of lines not committed, counting back from `current_line`.
+</ResponseField>
+
+### Examples
+
+<CodeGroup>
+
+```bash curl (bulk insert)
+curl -X POST http://localhost:9308/bulk \
+  -H "Content-Type: application/x-ndjson" \
+  -d '
+{"insert": {"table": "products", "id": 1, "doc": {"title": "Crossbody Bag with Tassel", "price": 19.85}}}
+{"insert": {"table": "products", "id": 2, "doc": {"title": "Microfiber Sheet Set", "price": 19.99}}}
+{"insert": {"table": "products", "id": 3, "doc": {"title": "Pet Hair Remover Glove", "price": 7.99}}}
+'
+```
+
+```bash curl (mixed operations)
+curl -X POST http://localhost:9308/bulk \
+  -H "Content-Type: application/x-ndjson" \
+  -d '
+{"insert": {"table": "products", "id": 10, "doc": {"title": "New Item", "price": 9.99}}}
+{"update": {"table": "products", "id": 1, "doc": {"price": 14.99}}}
+{"delete": {"table": "products", "id": 99}}
+'
+```
+
+</CodeGroup>
+
+```json Response
+{
+  "items": [
+    { "insert": { "_id": 1, "result": "created" } },
+    { "insert": { "_id": 2, "result": "created" } },
+    { "insert": { "_id": 3, "result": "created" } }
+  ],
+  "errors": false,
+  "current_line": 4,
+  "skipped_lines": 0
+}
+```
+
+### Elasticsearch-compatible bulk endpoint
+
+The `/_bulk` endpoint follows the Elasticsearch bulk API format and supports
+auto schema creation:
+
+```bash
+curl -X POST http://localhost:9308/_bulk \
+  -H "Content-Type: application/x-ndjson" \
+  -d '
+{ "index": { "_index": "products", "_id": "1" } }
+{ "title": "Crossbody Bag with Tassel", "price": 19.85 }
+{ "index": { "_index": "products", "_id": "2" } }
+{ "title": "Microfiber Sheet Set", "price": 19.99 }
+'
+```
+
+The `_index` header line contains the table name and optional document ID.
+The following line contains the document fields.
+
+---
+
+## Inserting vector data
+
+For tables with `float_vector` attributes and KNN search configured, include
+the vector as a JSON array in the `doc`:
+
+```json
+POST /insert
+{
+  "table": "products",
+  "id": 1,
+  "doc": {
+    "title": "Yellow Bag",
+    "image_vector": [0.653448, 0.192478, 0.017971, 0.339821]
+  }
+}
+```
+
+The vector array must match the number of dimensions (`knn_dims`) defined
+when creating the table.
+
+<Info>
+When using `hnsw_similarity='cosine'`, vectors are automatically normalized
+to unit vectors upon insertion. The stored values will differ from your input.
+</Info>
